@@ -5,9 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+Each version here is a GitHub release with the same tag (`v1.3.0` and later). Entries up to 0.4.1 predate that: 0.4.1 was tagged `v0.4.1` and released as `v1.2.3`. The VS Code extensions keep their own version numbers, named in the entries.
+
 ## [Unreleased]
 
-## [0.7.0] — 2026-11-10
+### Added
+
+- **`vscode-agent-map`** (0.0.15 → 0.0.28) — background Bash/PowerShell/Monitor tasks show as rows nested under the agent that started them, only while they run; a session whose process is idle but has running tasks or agents shows as working. Task rows are selectable: the detail pane shows command, running time, owner, the last 15 output lines and the output path.
+- **`vscode-agent-map`** — model column, per-model context window (1M for 5.x, statusline value when present via `hooks/rl-statusline.js`) and a token pill that fills green → red.
+
+### Changed
+
+- **`vscode-agent-map`** — agent completion uses the subagent `.meta.json` `finished` flag, `SubagentHandback`, multi-task notifications and the task output end marker (`[exited with code N]` / `[killed]`); agents last written before a session restart show "stopped (session restarted)". See ADR-0003.
+- **`vscode-agent-map`** — transcripts are scanned incrementally (only appended bytes are read).
+- **`vscode-agent-map`** — layout: aligned columns, equal pill sizes, responsive detail pane.
+
+### Fixed
+
+- **`vscode-agent-map`** — background tasks were dropped in 0.0.26–0.0.27 (a shadowed variable made every launch parse fail).
+- **`vscode-agent-map`** — only real `<task-notification>` messages count; the same tags quoted in a tool result or reply no longer mark a task or agent done. TaskStop is read from the tool call input only.
+- **`vscode-agent-map`** — `<synthetic>` turns after a restart no longer reset the model and token count.
+
+## [1.4.0] — 2026-11-10
 
 ### Added
 
@@ -21,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`hooks/rl-claims.js`** — stores the prompt key on each claim so `rl-release.js` can find it.
 - **`docs/settings-example.json`** — gate matcher covers `Agent` and the subagent work tools; adds the `SubagentStop` block.
 
-## [0.6.1] — 2026-11-04
+## [1.3.2] — 2026-11-04
 
 ### Fixed
 
@@ -30,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`hooks/rl-gate.js`** — control characters (newlines, escape sequences) are stripped from the model name before it goes into a block message. The Fable block hint no longer mentions the orchestrator's `MODEL:` line.
 - **Agent map** — a ` · ` separator between the status and the session name in the details header.
 
-## [0.6.0] — 2026-11-04
+## [1.3.1] — 2026-11-04
 
 ### Added
 - **`hooks/rl-session-name.js`** — auto-names each Claude session with a first name, unique across live sessions; `who <Name>` resolves a name to its SendMessage address. Names are shown in the agent map.
@@ -39,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **`hooks/rl-gate.js`** — only plain agent names (`^[A-Za-z0-9_-]+$`) are looked up in the agents directory, so a crafted `subagent_type` cannot steer the file read elsewhere. The agents directory follows `CLAUDE_CONFIG_DIR`. The Fable block message names the real field (`model: "opus"`).
 
-## [0.5.0] — 2026-11-04
+## [1.3.0] — 2026-11-04
 
 ### Added — Fable weekly cap
 - **`hooks/rl-budget.js`** — reports `fable` in `thresholds` / `current` / `headroom` / `resets_in`, read from the usage endpoint's `limits[]` (`kind: "weekly_scoped"`, `scope.model.display_name`). New env var `CLAUDE_RL_THRESHOLD_FABLE` (default 85).
