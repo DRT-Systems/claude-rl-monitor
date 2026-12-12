@@ -38,6 +38,24 @@ function notifications(file, st) {
   });
 }
 
+// Background tasks (Bash/Monitor) still open: launched via toolUseResult.backgroundTaskId,
+// closed by a <task-notification> or a TaskStop on that id. Tasks die with their process,
+// so launches before this process started (resumed session) never count → count of open ones
+function openTasks(file, st, notes, since) {
+  const ids = cached(file + '#tasks', st, () => {
+    let txt = '';
+    try { txt = fs.readFileSync(file, 'utf8'); } catch { return { started: [], stopped: [] }; }
+    const started = [];
+    for (const l of txt.split('\n')) {
+      if (!l.includes('"backgroundTaskId"')) continue;
+      try { const o = JSON.parse(l); const id = o.toolUseResult && o.toolUseResult.backgroundTaskId;
+        if (id) started.push({ id, at: Date.parse(o.timestamp) || 0 }); } catch {}
+    }
+    return { started, stopped: [...txt.matchAll(/"task_id":"([^"]+)"/g)].map(m => m[1]) };
+  });
+  return new Set(ids.started.filter(t => t.at >= since && !notes.has(t.id) && !ids.stopped.includes(t.id)).map(t => t.id)).size;
+}
+
 const cache = new Map(); // file → { key, value }
 function cached(file, st, fn) {
   const key = `${st.mtimeMs}:${st.size}`;
@@ -180,7 +198,7 @@ function liveSessions() {
     const s = readJson(path.join(SESSIONS, f));
     if (!s || !s.sessionId || !s.pid) continue;
     try { process.kill(s.pid, 0); } catch (e) { if (e.code !== 'EPERM') continue; } // EPERM = exists, not ours
-    live.set(s.sessionId, { status: s.status || 'open', name: s.name || null });
+    live.set(s.sessionId, { status: s.status || 'open', name: s.name || null, startedAt: s.startedAt || 0 });
   }
   // prefer the first name our hook handed out over Claude Code's derived folder name
   const names = readJson(NAMES) || {};
@@ -251,9 +269,13 @@ function collect() {
         }
       }
 
+      // Claude Code marks the session idle once the turn ends, even while background agents/tasks still run
+      const tasks = proc ? openTasks(file, st, notes, proc.startedAt) : 0;
+      const status = !proc ? 'closed'
+        : proc.status !== 'busy' && (tasks || agents.some(a => a.running)) ? 'background' : proc.status;
       sessions.push({
         id, project: proj, cwd: sum.cwd, title: sum.title || proj, model: sum.model, tokens: sum.tokens,
-        mtime: st.mtimeMs, running: !!proc, status: proc ? proc.status : 'closed', name: proc ? proc.name : null, agents,
+        mtime: st.mtimeMs, running: !!proc, status, tasks, name: proc ? proc.name : null, agents,
       });
     }
   }
@@ -309,8 +331,10 @@ function activate(context) {
     let data;
     try { data = collect(); } catch { bar.text = '$(hubot) agents: error'; bar.show(); return; }
     const running = data.sessions.reduce((n, s) => n + s.agents.filter(a => a.running).length, 0);
+    const tasks = data.sessions.reduce((n, s) => n + (s.tasks || 0), 0);
     const asks = data.messages.filter(m => !m.verdict).length;
-    bar.text = `$(hubot) ${running} agent${running === 1 ? '' : 's'}` + (asks ? ` $(comment-discussion) ${asks}` : '');
+    bar.text = `$(hubot) ${running} agent${running === 1 ? '' : 's'}` + (tasks ? ` $(terminal) ${tasks}` : '')
+      + (asks ? ` $(comment-discussion) ${asks}` : '');
     bar.show();
     data.here = (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath); // for "Only this project"
     data.detail = selFile ? agentDetail(selFile) : null;

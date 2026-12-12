@@ -190,8 +190,10 @@ const dur = ms => { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m
 const model = m => !m ? '' : m.replace(/^claude-/, '').replace(/-(\d+)-(\d+)(-.*)?$/, ' $1.$2').replace(/-(\d+)$/, ' $1')
   .replace(/^\w/, c => c.toUpperCase());
 const ago = t => dur(Date.now() - t) + ' ago';
-// ponytail: meter scale = 200k context window; 1M-context models just peg at full
-const meter = n => `<span class="meter" title="${tok(n)} of 200k context"><i style="width:${Math.min(100, (n || 0) / 2000)}%"></i></span>`;
+// ponytail: context window is not in the transcript; assume 1M except Haiku (200k). Read it from the statusline payload if this misleads.
+const ctxWindow = (m, n) => /haiku/i.test(m || '') && (n || 0) <= 2e5 ? 2e5 : 1e6;
+const meter = (n, m) => { const w = ctxWindow(m, n);
+  return `<span class="meter" title="${tok(n)} of ${tok(w)} context"><i style="width:${Math.min(100, (n || 0) / w * 100)}%"></i></span>`; };
 
 // agent.state string → [class, short label, live?]; label always shown, so color is never the only signal
 function status(a) {
@@ -205,7 +207,8 @@ function status(a) {
   if (/fail|kill|error/.test(s)) return ['s-bad', s, false];
   return ['s-idle', s === 'session closed' ? 'closed' : s || 'idle', false];
 }
-const sessStatus = s => !s.running ? ['s-idle', 'closed', false] : s.status === 'busy' ? ['s-run', 'working', true] : ['s-wait', s.status, false];
+const sessStatus = s => !s.running ? ['s-idle', 'closed', false] : s.status === 'busy' ? ['s-run', 'working', true]
+  : s.status === 'background' ? ['s-run', s.tasks ? `${s.tasks} task${s.tasks === 1 ? '' : 's'} running` : 'agents running', true] : ['s-wait', s.status, false];
 const pill = ([cls, label, live]) => `<span class="pill ${cls} ${live ? 'live' : ''}"><span class="dot"></span>${esc(label)}</span>`;
 
 for (const b of document.querySelectorAll('[data-f]')) {
@@ -241,7 +244,7 @@ function tree(s, a, byParent) {
       ${caret(key, shut, kids.length)}${pill(st)}
       <span class="name">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
       <span class="nums">${chips ? `<span class="chips">${chips}</span>` : ''}<span class="t">${dur(a.ms)}</span>
-        <span class="t">${tok(a.tokens)}</span><span class="${st[0]}">${meter(a.tokens)}</span></span>
+        <span class="t">${tok(a.tokens)}</span><span class="${st[0]}">${meter(a.tokens, a.model)}</span></span>
     </div>${kids.length && !shut ? `<div class="kids">${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
@@ -252,6 +255,7 @@ function renderPulse() {
   const asks = (data.messages || []).filter(m => !m.verdict).length;
   $('pulse').innerHTML = stat('s-run', by('s-run'), 'running', true) + stat('s-wait', by('s-wait'), 'waiting', true)
     + stat('s-pause', by('s-pause'), 'paused') + stat('s-bad', by('s-bad'), 'failed / stopping')
+    + stat('s-run', data.sessions.reduce((n, s) => n + (s.tasks || 0), 0), 'background tasks', true)
     + stat('s-idle', data.sessions.filter(s => s.running).length, 'open sessions')
     + (asks ? stat('s-pause', asks, 'share asks') : '')
     + `<span class="stat zero">${all.length} agents · 24h</span>`;
@@ -282,7 +286,7 @@ function renderMaps() {
         <span class="name">${s.name ? `${esc(s.name)} · ` : ''}${esc(s.title)}<small>${esc(s.cwd ? s.cwd.split(/[\\/]/).filter(Boolean).pop() : s.project)}</small></span>
         <span class="nums">${shut && top.length ? hiddenChip(countAll('root', byParent)) : ''}
           <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span>
-          <span>${esc(model(s.model))}</span><span class="t">${tok(s.tokens)}</span><span class="${ss[0]}">${meter(s.tokens)}</span></span>
+          <span>${esc(model(s.model))}</span><span class="t">${tok(s.tokens)}</span><span class="${ss[0]}">${meter(s.tokens, s.model)}</span></span>
       </div>
       ${top.length && !shut ? `<div class="body">${top.map(a => tree(s, a, byParent)).join('')}</div>` : ''}</div>`;
   }).join('');
