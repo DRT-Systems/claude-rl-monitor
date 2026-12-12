@@ -24,10 +24,11 @@ mean the agent finished. Agents started by an orchestrator get no completion not
 - **Agent** state, first match wins:
   1. session closed → grey
   2. `<task-notification>` with `<task-id>=agentId` in any transcript of the session → its `<status>`; one notification may list several task ids (orphans after a restart), each gets that status
-  3. last user/assistant turn is assistant text with no `tool_use`, untouched for 15s → completed
-  4. last transcript write before the current session process started → "stopped" (agents die with it)
-  5. no transcript write for 10 min → "stopped (no activity)"
-  6. otherwise running (green)
+  3. `"finished": true` in the agent's `meta.json` (written by Claude Code) → completed
+  4. last turn is assistant text with no `tool_use`, or a `SubagentHandback` call, untouched for 15s → completed
+  5. last transcript write before the current session process started → "stopped" (agents die with it)
+  6. no transcript write for 10 min → "stopped (no activity)"
+  7. otherwise running (green)
 - A parent without its own notification inherits "running" from running children.
 
 ## Alternatives Considered

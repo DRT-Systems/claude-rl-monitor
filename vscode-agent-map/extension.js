@@ -300,6 +300,7 @@ function collect() {
         const note = notes.get(aid) || null;
         const state = !proc ? 'session closed'
           : note ? note
+          : meta.finished === true ? 'completed' // Claude Code's own flag in meta.json; a running task still shows "waiting"
           : a.finished && now - lastWrite > SETTLE_MS ? 'completed'
           : lastWrite < proc.startedAt ? 'stopped (session restarted)' // agents die with their process
           : now - lastWrite > STALE_MS ? 'stopped (no activity)'
