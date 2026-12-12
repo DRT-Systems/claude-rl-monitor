@@ -190,9 +190,10 @@ const dur = ms => { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m
 const model = m => !m ? '' : m.replace(/^claude-/, '').replace(/-(\d+)-(\d+)(-.*)?$/, ' $1.$2').replace(/-(\d+)$/, ' $1')
   .replace(/^\w/, c => c.toUpperCase());
 const ago = t => dur(Date.now() - t) + ' ago';
-// ponytail: context window is not in the transcript; assume 1M except Haiku (200k). Read it from the statusline payload if this misleads.
+// ponytail: context window is not in the transcript; without a statusline value assume 1M except Haiku (200k)
 const ctxWindow = (m, n) => /haiku/i.test(m || '') && (n || 0) <= 2e5 ? 2e5 : 1e6;
-const meter = (n, m) => { const w = ctxWindow(m, n);
+// w = real window from the statusline (sessions only); otherwise the guess above
+const meter = (n, m, w) => { w = w || ctxWindow(m, n);
   return `<span class="meter" title="${tok(n)} of ${tok(w)} context"><i style="width:${Math.min(100, (n || 0) / w * 100)}%"></i></span>`; };
 
 // agent.state string → [class, short label, live?]; label always shown, so color is never the only signal
@@ -208,7 +209,7 @@ function status(a) {
   return ['s-idle', s === 'session closed' ? 'closed' : s || 'idle', false];
 }
 const sessStatus = s => !s.running ? ['s-idle', 'closed', false] : s.status === 'busy' ? ['s-run', 'working', true]
-  : s.status === 'background' ? ['s-run', s.tasks ? `${s.tasks} task${s.tasks === 1 ? '' : 's'} running` : 'agents running', true] : ['s-wait', s.status, false];
+  : s.status === 'background' ? ['s-run', s.tasks.length ? `${s.tasks.length} task${s.tasks.length === 1 ? '' : 's'} running` : 'agents running', true] : ['s-wait', s.status, false];
 const pill = ([cls, label, live]) => `<span class="pill ${cls} ${live ? 'live' : ''}"><span class="dot"></span>${esc(label)}</span>`;
 
 for (const b of document.querySelectorAll('[data-f]')) {
@@ -244,7 +245,7 @@ function tree(s, a, byParent) {
       ${caret(key, shut, kids.length)}${pill(st)}
       <span class="name">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
       <span class="nums">${chips ? `<span class="chips">${chips}</span>` : ''}<span class="t">${dur(a.ms)}</span>
-        <span class="t">${tok(a.tokens)}</span><span class="${st[0]}">${meter(a.tokens, a.model)}</span></span>
+        <span class="t">${tok(a.tokens)}</span><span class="${st[0]}">${meter(a.tokens, a.model, a.model === s.model ? s.ctxWindow : null)}</span></span>
     </div>${kids.length && !shut ? `<div class="kids">${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
@@ -255,16 +256,21 @@ function renderPulse() {
   const asks = (data.messages || []).filter(m => !m.verdict).length;
   $('pulse').innerHTML = stat('s-run', by('s-run'), 'running', true) + stat('s-wait', by('s-wait'), 'waiting', true)
     + stat('s-pause', by('s-pause'), 'paused') + stat('s-bad', by('s-bad'), 'failed / stopping')
-    + stat('s-run', data.sessions.reduce((n, s) => n + (s.tasks || 0), 0), 'background tasks', true)
+    + stat('s-run', data.sessions.reduce((n, s) => n + s.tasks.length, 0), 'background tasks', true)
     + stat('s-idle', data.sessions.filter(s => s.running).length, 'open sessions')
     + (asks ? stat('s-pause', asks, 'share asks') : '')
     + `<span class="stat zero">${all.length} agents · 24h</span>`;
 }
 
+// background Bash/Monitor task: read-only row, no selection or controls
+const taskRow = t => `<div class="row"><span class="caret"></span>${pill(['s-run', 'task', true])}
+    <span class="name">${esc(t.label.arg || t.id)}<span class="type">${esc(t.label.name)}</span></span>
+    <span class="nums"><span class="t">${dur(data.now - t.start)}</span></span></div>`;
+
 function renderMaps() {
   const here = (data.here || []).map(norm);
   const sessions = data.sessions.filter(s => (state.showClosed || s.running)
-    && (state.showEmpty || s.agents.length)
+    && (state.showEmpty || s.agents.length || s.tasks.length)
     && (!state.onlyHere || here.includes(norm(s.cwd))));
   if (!sessions.length) { $('maps').innerHTML = '<div class="session placeholder">No sessions match these filters. Toggle <b>Closed sessions</b> to see the last 24 hours.</div>'; return; }
   defaults = {};
@@ -286,8 +292,9 @@ function renderMaps() {
         <span class="name">${s.name ? `${esc(s.name)} · ` : ''}${esc(s.title)}<small>${esc(s.cwd ? s.cwd.split(/[\\/]/).filter(Boolean).pop() : s.project)}</small></span>
         <span class="nums">${shut && top.length ? hiddenChip(countAll('root', byParent)) : ''}
           <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span>
-          <span>${esc(model(s.model))}</span><span class="t">${tok(s.tokens)}</span><span class="${ss[0]}">${meter(s.tokens, s.model)}</span></span>
+          <span>${esc(model(s.model))}</span><span class="t">${tok(s.tokens)}</span><span class="${ss[0]}">${meter(s.tokens, s.model, s.ctxWindow)}</span></span>
       </div>
+      ${s.tasks.length ? `<div class="body">${s.tasks.map(taskRow).join('')}</div>` : ''}
       ${top.length && !shut ? `<div class="body">${top.map(a => tree(s, a, byParent)).join('')}</div>` : ''}</div>`;
   }).join('');
 }
@@ -302,7 +309,7 @@ function renderDetails() {
   if (!s) { el.innerHTML = '<div class="placeholder">That session is older than 24 hours.</div>'; return; }
   if (aid === 'root') {
     el.innerHTML = `<div class="dhead"><div class="sub">${pill(sessStatus(s))}<span>${s.running ? 'session' : 'last activity ' + ago(s.mtime)}</span>${s.name ? ` · <b title="Address this session by this name">${esc(s.name)}</b>` : ''}</div><h3>${esc(s.title)}</h3></div>
-      <dl class="stats">${statTile('Model', esc(model(s.model) || '—'))}${statTile('Context', tok(s.tokens) + ' tokens')}
+      <dl class="stats">${statTile('Model', esc(model(s.model) || '—'))}${statTile('Context', tok(s.tokens) + (s.ctxWindow ? ' of ' + tok(s.ctxWindow) : '') + ' tokens')}
         ${statTile('Agents', `${s.agents.length} · ${s.agents.filter(a => a.running).length} running`)}${statTile('Project', esc(s.project))}</dl>
       <div class="acts"><button class="btn primary" data-open="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Open session</button></div>
       <div class="sec"><div class="ids"><span>session ${esc(s.id)}</span>${s.cwd ? `<span>${esc(s.cwd)}</span>` : ''}</div></div>`;

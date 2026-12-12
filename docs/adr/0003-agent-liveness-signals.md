@@ -15,8 +15,9 @@ mean the agent finished. Agents started by an orchestrator get no completion not
 
 - **Session** is active while its process is alive: `~/.claude/sessions/<pid>.json` → `process.kill(pid, 0)`.
   Open sessions are shown even when older than 24h. A session Claude Code marks idle while any of its
-  agents is running, or with an open background task (`backgroundTaskId` without a `<task-notification>`
-  or `TaskStop` for it), shows as running.
+  agents is running, or with an open background task, shows as running. A task is open from its
+  `toolUseResult.backgroundTaskId` (Bash) or `.taskId` (Monitor) until a `<task-notification>`, a
+  `TaskStop`, or the Monitor's `timeoutMs`; launches before the current process started are ignored.
 - **Agent** state, first match wins:
   1. session closed → grey
   2. `<task-notification>` with `<task-id>=agentId` in any transcript of the session → its `<status>`

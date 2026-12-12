@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "vscode-agent-map/view.html"
+        ],
+        "createdAt": "2026-12-12T09:31:09.802Z",
+        "reason": "Claude: compact status pills/chips (1px 8px, 0 7px) in a dense VS Code panel are intentional; 8px+ inset would double row height"
+      }
+    ]
+  }
+}

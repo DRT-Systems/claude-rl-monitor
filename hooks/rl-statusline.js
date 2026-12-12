@@ -51,6 +51,18 @@ process.stdin.on('end', () => {
   let data = {};
   try { data = JSON.parse(raw); } catch {}
 
+  // Agent Map reads this: the transcript does not record the model's context window size
+  const win = data?.context_window?.context_window_size;
+  if (data?.session_id && win) {
+    const f = path.join(CLAUDE_DIR, 'agent-map', 'context-window.json');
+    let all = {};
+    try { all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch {}
+    if (all[data.session_id] !== win) {
+      all[data.session_id] = win;
+      try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); } catch {}
+    }
+  }
+
   const fiveHour = data?.rate_limits?.five_hour;
   const sevenDay  = data?.rate_limits?.seven_day;
   const sonnet    = data?.rate_limits?.seven_day_sonnet;

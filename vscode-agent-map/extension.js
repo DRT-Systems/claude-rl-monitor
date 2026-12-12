@@ -21,39 +21,46 @@ const CLAIMS   = path.join(CLAUDE, 'rl-claims', 'claims.json');
 const CONTROL  = path.join(CLAUDE, 'agent-map', 'control.json'); // read by hooks/agent-control.js
 const DAY_MS   = 24 * 3600 * 1000;
 const SESSIONS = path.join(CLAUDE, 'sessions');
-const NAMES    = path.join(CLAUDE, 'rl-session-names.json'); // first names from hooks/rl-session-name.js
+const NAMES    = path.join(CLAUDE, 'rl-session-names.json');
+const CTXWIN   = path.join(CLAUDE, 'agent-map', 'context-window.json'); // written by hooks/rl-statusline.js // first names from hooks/rl-session-name.js
 const SETTLE_MS = 15 * 1000; // a text-only last reply must sit this long before we call the agent finished
 // ponytail: no transcript write for 10 min → treat as stopped (orphaned children get no completion notice); raise if you run >10 min single tool calls
 const STALE_MS = 10 * 60 * 1000;
 
-// <task-notification> blocks (background agent finished) → Map(agentId → status)
-function notifications(file, st) {
-  return cached(file + '#notif', st, () => {
-    const out = new Map();
+// One full read per transcript change → { notes: Map(taskId → <task-notification> status),
+// tasks: background Bash/Monitor launches, stopped: ids passed to TaskStop }
+function scan(file, st) {
+  return cached(file + '#scan', st, () => {
+    const out = { notes: new Map(), tasks: [], stopped: new Set() };
     let txt = '';
     try { txt = fs.readFileSync(file, 'utf8'); } catch { return out; }
     const re = /<task-id>([^<]+)<\/task-id>[\s\S]{0,600}?<status>([^<]+)<\/status>/g;
-    for (let m; (m = re.exec(txt));) out.set(m[1], m[2]);
+    for (let m; (m = re.exec(txt));) out.notes.set(m[1], m[2]);
+    for (const m of txt.matchAll(/"task_id":"([^"]+)"/g)) out.stopped.add(m[1]);
+    const labels = new Map(); // tool_use id → label, only for tools that can start a task
+    for (const l of txt.split('\n')) {
+      if (l.includes('"type":"tool_use"') && /"name":"(Bash|PowerShell|Monitor)"/.test(l)) {
+        try { for (const c of JSON.parse(l).message.content) if (c.type === 'tool_use') labels.set(c.id, toolLabel(c)); } catch {}
+      }
+      if (!l.includes('"backgroundTaskId"') && !l.includes('"taskId"')) continue;
+      try {
+        const o = JSON.parse(l), r = o.toolUseResult || {}, id = r.backgroundTaskId || r.taskId;
+        if (typeof id !== 'string') continue;
+        const at = Date.parse(o.timestamp) || 0;
+        const use = (o.message.content.find(c => c.type === 'tool_result') || {}).tool_use_id;
+        out.tasks.push({ id, start: at, until: r.timeoutMs ? at + r.timeoutMs : Infinity, label: labels.get(use) || { name: 'Task', arg: id } });
+      } catch {}
+    }
     return out;
   });
 }
 
-// Background tasks (Bash/Monitor) still open: launched via toolUseResult.backgroundTaskId,
-// closed by a <task-notification> or a TaskStop on that id. Tasks die with their process,
-// so launches before this process started (resumed session) never count → count of open ones
-function openTasks(file, st, notes, since) {
-  const ids = cached(file + '#tasks', st, () => {
-    let txt = '';
-    try { txt = fs.readFileSync(file, 'utf8'); } catch { return { started: [], stopped: [] }; }
-    const started = [];
-    for (const l of txt.split('\n')) {
-      if (!l.includes('"backgroundTaskId"')) continue;
-      try { const o = JSON.parse(l); const id = o.toolUseResult && o.toolUseResult.backgroundTaskId;
-        if (id) started.push({ id, at: Date.parse(o.timestamp) || 0 }); } catch {}
-    }
-    return { started, stopped: [...txt.matchAll(/"task_id":"([^"]+)"/g)].map(m => m[1]) };
-  });
-  return new Set(ids.started.filter(t => t.at >= since && !notes.has(t.id) && !ids.stopped.includes(t.id)).map(t => t.id)).size;
+// Open background tasks: no notification, no TaskStop, not past a Monitor timeout. Tasks die with
+// their process, so launches before this process started (resumed session) never count.
+function openTasks(tasks, notes, stopped, since, now) {
+  const open = new Map();
+  for (const t of tasks) if (t.start >= since && now < t.until && !notes.has(t.id) && !stopped.has(t.id)) open.set(t.id, t);
+  return [...open.values()].map(({ id, start, label }) => ({ id, start, label }));
 }
 
 const cache = new Map(); // file → { key, value }
@@ -212,6 +219,7 @@ function collect() {
   const { claims, messages } = loadClaims();
   const sessions = [];
   const control = readJson(CONTROL) || {};
+  const ctxWin = readJson(CTXWIN) || {};
 
   for (const proj of ls(PROJECTS)) {
     const pdir = path.join(PROJECTS, proj);
@@ -226,11 +234,12 @@ function collect() {
 
       const agents = [];
       const sub = path.join(pdir, id, 'subagents');
-      const notes = new Map(notifications(file, st));
+      const sc = scan(file, st);
+      const notes = new Map(sc.notes);
       for (const m of ls(sub)) {
         if (!m.endsWith('.jsonl')) continue;
         const nst = stat(path.join(sub, m));
-        if (nst && nst.size) for (const [k, v] of notifications(path.join(sub, m), nst)) notes.set(k, v);
+        if (nst && nst.size) for (const [k, v] of scan(path.join(sub, m), nst).notes) notes.set(k, v);
       }
       for (const m of ls(sub)) {
         if (!m.endsWith('.meta.json')) continue;
@@ -270,12 +279,12 @@ function collect() {
       }
 
       // Claude Code marks the session idle once the turn ends, even while background agents/tasks still run
-      const tasks = proc ? openTasks(file, st, notes, proc.startedAt) : 0;
+      const tasks = proc ? openTasks(sc.tasks, notes, sc.stopped, proc.startedAt, now) : [];
       const status = !proc ? 'closed'
-        : proc.status !== 'busy' && (tasks || agents.some(a => a.running)) ? 'background' : proc.status;
+        : proc.status !== 'busy' && (tasks.length || agents.some(a => a.running)) ? 'background' : proc.status;
       sessions.push({
         id, project: proj, cwd: sum.cwd, title: sum.title || proj, model: sum.model, tokens: sum.tokens,
-        mtime: st.mtimeMs, running: !!proc, status, tasks, name: proc ? proc.name : null, agents,
+        mtime: st.mtimeMs, running: !!proc, status, tasks, ctxWindow: ctxWin[id] || null, name: proc ? proc.name : null, agents,
       });
     }
   }
@@ -331,7 +340,7 @@ function activate(context) {
     let data;
     try { data = collect(); } catch { bar.text = '$(hubot) agents: error'; bar.show(); return; }
     const running = data.sessions.reduce((n, s) => n + s.agents.filter(a => a.running).length, 0);
-    const tasks = data.sessions.reduce((n, s) => n + (s.tasks || 0), 0);
+    const tasks = data.sessions.reduce((n, s) => n + s.tasks.length, 0);
     const asks = data.messages.filter(m => !m.verdict).length;
     bar.text = `$(hubot) ${running} agent${running === 1 ? '' : 's'}` + (tasks ? ` $(terminal) ${tasks}` : '')
       + (asks ? ` $(comment-discussion) ${asks}` : '');
