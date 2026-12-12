@@ -21,8 +21,8 @@ const CLAIMS   = path.join(CLAUDE, 'rl-claims', 'claims.json');
 const CONTROL  = path.join(CLAUDE, 'agent-map', 'control.json'); // read by hooks/agent-control.js
 const DAY_MS   = 24 * 3600 * 1000;
 const SESSIONS = path.join(CLAUDE, 'sessions');
-const NAMES    = path.join(CLAUDE, 'rl-session-names.json');
-const CTXWIN   = path.join(CLAUDE, 'agent-map', 'context-window.json'); // written by hooks/rl-statusline.js // first names from hooks/rl-session-name.js
+const NAMES    = path.join(CLAUDE, 'rl-session-names.json'); // first names from hooks/rl-session-name.js
+const CTXWIN   = path.join(CLAUDE, 'agent-map', 'context-window.json'); // written by hooks/rl-statusline.js
 const SETTLE_MS = 15 * 1000; // a text-only last reply must sit this long before we call the agent finished
 // ponytail: no transcript write for 10 min → treat as stopped (orphaned children get no completion notice); raise if you run >10 min single tool calls
 const STALE_MS = 10 * 60 * 1000;
@@ -61,6 +61,15 @@ function openTasks(tasks, notes, stopped, since, now) {
   const open = new Map();
   for (const t of tasks) if (t.start >= since && now < t.until && !notes.has(t.id) && !stopped.has(t.id)) open.set(t.id, t);
   return [...open.values()].map(({ id, start, label }) => ({ id, start, label }));
+}
+
+// Context window, Claude Code's own rule (its changelog): every 5.x model and any unknown claude-* id
+// runs 1M; CLAUDE_CODE_DISABLE_1M_CONTEXT keeps 200k. The statusline's measured value wins when present.
+// ponytail: all 4.x and older treated as 200k (their [1m] opt-in ignored); extend the regex if that misleads
+function windowFor(model, settings) {
+  const env = (settings && settings.env) || {};
+  if (process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT || env.CLAUDE_CODE_DISABLE_1M_CONTEXT) return 2e5;
+  return /^claude-(3|instant|[a-z]+-4)/.test(model || '') && !/\[1m\]/.test(model) ? 2e5 : 1e6;
 }
 
 const cache = new Map(); // file → { key, value }
@@ -220,6 +229,7 @@ function collect() {
   const sessions = [];
   const control = readJson(CONTROL) || {};
   const ctxWin = readJson(CTXWIN) || {};
+  const settings = readJson(path.join(CLAUDE, 'settings.json'));
 
   for (const proj of ls(PROJECTS)) {
     const pdir = path.join(PROJECTS, proj);
@@ -264,6 +274,7 @@ function collect() {
         agents.push({
           id: aid, parent: meta.parentAgentId || null, type: meta.agentType || '?',
           desc: meta.description || meta.agentType || aid, model: a.model || meta.model || null,
+          ctxWindow: (a.model || meta.model) === sum.model && ctxWin[id] ? ctxWin[id] : windowFor(a.model || meta.model, settings),
           tokens: a.tokens ?? null, start, ms: end - start, running, notified: !!note, ctl, lastText: a.lastText || null,
           file: jst ? jf : null, activity: running ? a.activity || null : null,
           state: running && ctl ? { pause: 'paused (holds at next tool call)', stop: 'stop requested', status: 'status requested' }[ctl] : state,
@@ -284,7 +295,7 @@ function collect() {
         : proc.status !== 'busy' && (tasks.length || agents.some(a => a.running)) ? 'background' : proc.status;
       sessions.push({
         id, project: proj, cwd: sum.cwd, title: sum.title || proj, model: sum.model, tokens: sum.tokens,
-        mtime: st.mtimeMs, running: !!proc, status, tasks, ctxWindow: ctxWin[id] || null, name: proc ? proc.name : null, agents,
+        mtime: st.mtimeMs, running: !!proc, status, tasks, ctxWindow: ctxWin[id] || windowFor(sum.model, settings), name: proc ? proc.name : null, agents,
       });
     }
   }

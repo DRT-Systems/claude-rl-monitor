@@ -76,8 +76,11 @@
   .type { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: 8px; }
   .nums { display: flex; gap: 14px; align-items: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
   .nums .t { min-width: 52px; text-align: right; }
-  .meter { width: 54px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 12%, transparent); overflow: hidden; display: block; }
-  .meter i { display: block; height: 100%; background: var(--c, var(--focus)); }
+  /* token pill: fills left→right with context use, hue green (0%) → red (100%) */
+  .tokpill { position: relative; display: inline-block; min-width: 68px; padding: 1px 9px; border-radius: 999px; text-align: right;
+             border: 1px solid var(--border); font-variant-numeric: tabular-nums; overflow: hidden; isolation: isolate; }
+  .tokpill::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--fill); z-index: -1;
+                     background: hsl(var(--hue) 70% 45% / .5); }
   .caret { width: 16px; height: 16px; display: grid; place-items: center; color: var(--muted); border-radius: 3px; user-select: none; font-size: 10px; }
   .caret[data-toggle]:hover { background: var(--hover); color: var(--fg); }
   .body { padding: 2px 8px 8px; border-top: 1px solid var(--border); }
@@ -141,7 +144,7 @@
   th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--panel); }
   td.file { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 
-  @media (max-width: 960px) { main { grid-template-columns: 1fr; } .details { position: static; max-height: none; } .nums .meter { display: none; } }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } .details { position: static; max-height: none; } }
   @media (prefers-reduced-motion: reduce) { .live .dot, .dot.live { animation: none; } }
 </style>
 </head>
@@ -190,11 +193,10 @@ const dur = ms => { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m
 const model = m => !m ? '' : m.replace(/^claude-/, '').replace(/-(\d+)-(\d+)(-.*)?$/, ' $1.$2').replace(/-(\d+)$/, ' $1')
   .replace(/^\w/, c => c.toUpperCase());
 const ago = t => dur(Date.now() - t) + ' ago';
-// ponytail: context window is not in the transcript; without a statusline value assume 1M except Haiku (200k)
-const ctxWindow = (m, n) => /haiku/i.test(m || '') && (n || 0) <= 2e5 ? 2e5 : 1e6;
-// w = real window from the statusline (sessions only); otherwise the guess above
-const meter = (n, m, w) => { w = w || ctxWindow(m, n);
-  return `<span class="meter" title="${tok(n)} of ${tok(w)} context"><i style="width:${Math.min(100, (n || 0) / w * 100)}%"></i></span>`; };
+// w = context window from extension.js (statusline value, else Claude Code's per-model rule)
+const meter = (n, w) => { w = w || 1e6;
+  const p = Math.min(100, (n || 0) / w * 100), pct = p < 1 && n ? '<1' : Math.round(p);
+  return `<span class="tokpill" title="${tok(n)} of ${tok(w)} context (${pct}%)" style="--fill:${p}%;--hue:${Math.round(120 * (1 - p / 100))}">${tok(n)}</span>`; };
 
 // agent.state string → [class, short label, live?]; label always shown, so color is never the only signal
 function status(a) {
@@ -244,8 +246,8 @@ function tree(s, a, byParent) {
   return `<div class="row ${state.sel === key ? 'sel' : ''}" data-key="${esc(key)}">
       ${caret(key, shut, kids.length)}${pill(st)}
       <span class="name">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
-      <span class="nums">${chips ? `<span class="chips">${chips}</span>` : ''}<span class="t">${dur(a.ms)}</span>
-        <span class="t">${tok(a.tokens)}</span><span class="${st[0]}">${meter(a.tokens, a.model, a.model === s.model ? s.ctxWindow : null)}</span></span>
+      <span class="nums">${chips ? `<span class="chips">${chips}</span>` : ''}<span title="${esc(a.model || 'model not known yet')}">${esc(model(a.model) || '—')}</span><span class="t">${dur(a.ms)}</span>
+        ${meter(a.tokens, a.ctxWindow)}</span>
     </div>${kids.length && !shut ? `<div class="kids">${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
@@ -292,7 +294,7 @@ function renderMaps() {
         <span class="name">${s.name ? `${esc(s.name)} · ` : ''}${esc(s.title)}<small>${esc(s.cwd ? s.cwd.split(/[\\/]/).filter(Boolean).pop() : s.project)}</small></span>
         <span class="nums">${shut && top.length ? hiddenChip(countAll('root', byParent)) : ''}
           <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span>
-          <span>${esc(model(s.model))}</span><span class="t">${tok(s.tokens)}</span><span class="${ss[0]}">${meter(s.tokens, s.model, s.ctxWindow)}</span></span>
+          <span>${esc(model(s.model))}</span>${meter(s.tokens, s.ctxWindow)}</span>
       </div>
       ${s.tasks.length ? `<div class="body">${s.tasks.map(taskRow).join('')}</div>` : ''}
       ${top.length && !shut ? `<div class="body">${top.map(a => tree(s, a, byParent)).join('')}</div>` : ''}</div>`;
@@ -309,7 +311,7 @@ function renderDetails() {
   if (!s) { el.innerHTML = '<div class="placeholder">That session is older than 24 hours.</div>'; return; }
   if (aid === 'root') {
     el.innerHTML = `<div class="dhead"><div class="sub">${pill(sessStatus(s))}<span>${s.running ? 'session' : 'last activity ' + ago(s.mtime)}</span>${s.name ? ` · <b title="Address this session by this name">${esc(s.name)}</b>` : ''}</div><h3>${esc(s.title)}</h3></div>
-      <dl class="stats">${statTile('Model', esc(model(s.model) || '—'))}${statTile('Context', tok(s.tokens) + (s.ctxWindow ? ' of ' + tok(s.ctxWindow) : '') + ' tokens')}
+      <dl class="stats">${statTile('Model', esc(model(s.model) || '—'))}${statTile('Context', tok(s.tokens) + ' of ' + tok(s.ctxWindow) + ' tokens')}
         ${statTile('Agents', `${s.agents.length} · ${s.agents.filter(a => a.running).length} running`)}${statTile('Project', esc(s.project))}</dl>
       <div class="acts"><button class="btn primary" data-open="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Open session</button></div>
       <div class="sec"><div class="ids"><span>session ${esc(s.id)}</span>${s.cwd ? `<span>${esc(s.cwd)}</span>` : ''}</div></div>`;
@@ -327,7 +329,7 @@ function renderDetails() {
   const fold = (k, title, n, body) => `<details class="sec" data-fold="${k}" ${state.open[k] ? 'open' : ''}><summary>${title}${n != null ? `<span class="n">${n}</span>` : ''}</summary>${body}</details>`;
   el.innerHTML = `<div class="dhead"><div class="sub">${pill(st)}<span class="type" style="margin:0">${esc(a.type)}</span></div><h3>${esc(a.desc)}</h3></div>
     ${a.activity ? `<div class="activity ${st[0]}"><span class="dot live"></span><span>${a.activity.name === 'Thinking' ? 'Thinking…' : `<b>${esc(a.activity.name)}</b> ${esc(a.activity.arg)}`}</span></div>` : ''}
-    <dl class="stats">${statTile('Running time', dur(a.ms))}${statTile('Context', tok(a.tokens) + ' tokens')}
+    <dl class="stats">${statTile('Running time', dur(a.ms))}${statTile('Context', tok(a.tokens) + ' of ' + tok(a.ctxWindow) + ' tokens')}
       ${statTile('Model', esc(model(a.model) || '—'))}${statTile('Spawned by', esc(parent ? parent.desc : s.title))}</dl>
     <div class="acts">${a.running ? `
       ${a.ctl === 'pause' ? `<button class="btn primary" data-act="" data-agent="${esc(a.id)}">Resume</button>` : `<button class="btn" data-act="pause" data-agent="${esc(a.id)}">Pause</button>`}
