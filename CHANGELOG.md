@@ -9,6 +9,8 @@ Each version here is a GitHub release with the same tag (`v1.3.0` and later). En
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-12
+
 ### Added
 
 - **`vscode-agent-map`** (0.0.15 → 0.0.28) — background Bash/PowerShell/Monitor tasks show as rows nested under the agent that started them, only while they run; a session whose process is idle but has running tasks or agents shows as working. Task rows are selectable: the detail pane shows command, running time, owner, the last 15 output lines and the output path.
