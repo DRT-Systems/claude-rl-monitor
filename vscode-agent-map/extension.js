@@ -34,33 +34,60 @@ function scan(file, st) {
     const out = { notes: new Map(), tasks: [], stopped: new Set() };
     let txt = '';
     try { txt = fs.readFileSync(file, 'utf8'); } catch { return out; }
-    const re = /<task-id>([^<]+)<\/task-id>[\s\S]{0,600}?<status>([^<]+)<\/status>/g;
-    for (let m; (m = re.exec(txt));) out.notes.set(m[1], m[2]);
+    // one notification can name several tasks (e.g. agents orphaned by a restart); event-only ones carry no <status>
+    for (const m of txt.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+      const st = (m[1].match(/<status>([^<]+)<\/status>/) || [])[1];
+      if (st) for (const id of m[1].matchAll(/<task-id>([^<]+)<\/task-id>/g)) out.notes.set(id[1], st);
+    }
     for (const m of txt.matchAll(/"task_id":"([^"]+)"/g)) out.stopped.add(m[1]);
     const labels = new Map(); // tool_use id → label, only for tools that can start a task
     for (const l of txt.split('\n')) {
       if (l.includes('"type":"tool_use"') && /"name":"(Bash|PowerShell|Monitor)"/.test(l)) {
         try { for (const c of JSON.parse(l).message.content) if (c.type === 'tool_use') labels.set(c.id, toolLabel(c)); } catch {}
       }
-      if (!l.includes('"backgroundTaskId"') && !l.includes('"taskId"')) continue;
+      if (!l.includes('"backgroundTaskId"') && !l.includes('"taskId"') && !LAUNCH_HINT.test(l)) continue;
       try {
-        const o = JSON.parse(l), r = o.toolUseResult || {}, id = r.backgroundTaskId || r.taskId;
+        const o = JSON.parse(l), r = o.toolUseResult || {};
+        const res = (Array.isArray(o.message && o.message.content) ? o.message.content : []).find(c => c.type === 'tool_result') || {};
+        const text = typeof res.content === 'string' ? res.content
+          : Array.isArray(res.content) ? ((res.content.find(c => c.type === 'text') || {}).text || '') : '';
+        // subagent transcripts carry no toolUseResult: there the id is only in the result text
+        const id = r.backgroundTaskId || r.taskId || (text.match(LAUNCH_TEXT) || [])[1];
         if (typeof id !== 'string') continue;
         const at = Date.parse(o.timestamp) || 0;
-        const use = (o.message.content.find(c => c.type === 'tool_result') || {}).tool_use_id;
-        out.tasks.push({ id, start: at, until: r.timeoutMs ? at + r.timeoutMs : Infinity, label: labels.get(use) || { name: 'Task', arg: id } });
+        const use = res.tool_use_id;
+        const out = r.backgroundOutputPath || (text.match(/Output is being written to: (\S+?\.output)/) || [])[1] || null;
+        out.tasks.push({ id, start: at, until: r.timeoutMs ? at + r.timeoutMs : Infinity, out, label: labels.get(use) || { name: 'Task', arg: id } });
       } catch {}
     }
     return out;
   });
 }
 
+const LAUNCH_TEXT = /^(?:Command running in background with ID: |Command was moved to the background \(ID: |Monitor started \(task )([a-z0-9]+)/;
+const LAUNCH_HINT = /in background with ID: |to the background \(ID: |Monitor started \(task /;
+
 // Open background tasks: no notification, no TaskStop, not past a Monitor timeout. Tasks die with
 // their process, so launches before this process started (resumed session) never count.
-function openTasks(tasks, notes, stopped, since, now) {
+// A task's output file ends with "[exited with code N]" or "[killed]" once it is over. That is the only signal
+// for a task killed with its agent (no notification then). dir: the session's task folder, for launches
+// whose result names no output path (Monitor).
+function ended(file) {
+  try {
+    const fd = fs.openSync(file, 'r'), size = fs.fstatSync(fd).size, n = Math.min(size, 80), buf = Buffer.alloc(n);
+    try { fs.readSync(fd, buf, 0, n, size - n); } finally { fs.closeSync(fd); }
+    return /\[(killed|exited with code -?\d+)\]\s*$/.test(buf.toString('utf8'));
+  } catch { return false; }
+}
+
+// owner = id of the agent whose transcript launched it, null for the session itself
+function openTasks(tasks, owner, notes, stopped, since, now, dir) {
   const open = new Map();
-  for (const t of tasks) if (t.start >= since && now < t.until && !notes.has(t.id) && !stopped.has(t.id)) open.set(t.id, t);
-  return [...open.values()].map(({ id, start, label }) => ({ id, start, label }));
+  for (const t of tasks) {
+    const out = t.out || (dir && path.join(dir, `${t.id}.output`));
+    if (t.start >= since && now < t.until && !notes.has(t.id) && !stopped.has(t.id) && !(out && ended(out))) open.set(t.id, t);
+  }
+  return [...open.values()].map(({ id, start, label }) => ({ id, start, label, owner }));
 }
 
 // Context window, Claude Code's own rule (its changelog): every 5.x model and any unknown claude-* id
@@ -169,18 +196,20 @@ function agentDetail(file) {
 function summarize(file, st) {
   return cached(file, st, () => {
     const objs = tailObjects(file, st.size);
-    let title = null, model = null, tokens = null, last = null, lastText = null, cwd = null;
+    let title = null, model = null, tokens = null, last = null, lastText = null, cwd = null, lastAsst = null;
     for (let i = objs.length - 1; i >= 0; i--) {
       const o = objs[i];
       if (!title && o.type === 'ai-title') title = o.aiTitle;
       if (!cwd && o.cwd) cwd = o.cwd;
       if (!last && (o.type === 'user' || o.type === 'assistant')) last = o;
+      if (!lastAsst && o.type === 'assistant') lastAsst = o;
       if (!lastText && o.type === 'assistant' && Array.isArray(o.message && o.message.content)) {
         const t = o.message.content.filter(c => c.type === 'text').map(c => c.text).join('\n').trim();
         if (t) lastText = t.slice(0, 600);
       }
       const u = o.message && o.message.usage;
-      if (tokens === null && u) {
+      // '<synthetic>' turns (interrupts, restarts) carry zero usage and no real model
+      if (tokens === null && u && o.message.model !== '<synthetic>') {
         tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0);
         model = o.message.model || null;
       }
@@ -188,8 +217,11 @@ function summarize(file, st) {
     }
     // finished = last turn is an assistant reply with no tool call pending
     const content = last && last.message && last.message.content;
-    const finished = !!last && last.type === 'assistant' &&
-      !(Array.isArray(content) && content.some(c => c.type === 'tool_use'));
+    // ...or a subagent's last call is SubagentHandback (its report), whose result comes after it
+    const handback = lastAsst && Array.isArray(lastAsst.message && lastAsst.message.content)
+      && lastAsst.message.content.some(c => c.type === 'tool_use' && c.name === 'SubagentHandback');
+    const finished = !!handback || (!!last && last.type === 'assistant' &&
+      !(Array.isArray(content) && content.some(c => c.type === 'tool_use')));
     // pending tool_use on the last assistant turn → "Running …"; last turn a tool result → model is thinking
     const pending = last && last.type === 'assistant' && Array.isArray(content) ? content.filter(c => c.type === 'tool_use').pop() : null;
     const activity = pending ? toolLabel(pending) : last && last.type === 'user' ? { name: 'Thinking', arg: '' } : null;
@@ -245,11 +277,15 @@ function collect() {
       const agents = [];
       const sub = path.join(pdir, id, 'subagents');
       const sc = scan(file, st);
-      const notes = new Map(sc.notes);
+      const notes = new Map(sc.notes), stopped = new Set(sc.stopped), agentScans = new Map();
       for (const m of ls(sub)) {
         if (!m.endsWith('.jsonl')) continue;
         const nst = stat(path.join(sub, m));
-        if (nst && nst.size) for (const [k, v] of scan(path.join(sub, m), nst).notes) notes.set(k, v);
+        if (!nst || !nst.size) continue;
+        const asc = scan(path.join(sub, m), nst);
+        agentScans.set(m.slice('agent-'.length, -'.jsonl'.length), asc);
+        for (const [k, v] of asc.notes) notes.set(k, v);
+        for (const k of asc.stopped) stopped.add(k);
       }
       for (const m of ls(sub)) {
         if (!m.endsWith('.meta.json')) continue;
@@ -265,6 +301,7 @@ function collect() {
         const state = !proc ? 'session closed'
           : note ? note
           : a.finished && now - lastWrite > SETTLE_MS ? 'completed'
+          : lastWrite < proc.startedAt ? 'stopped (session restarted)' // agents die with their process
           : now - lastWrite > STALE_MS ? 'stopped (no activity)'
           : 'running';
         const ctl = control[aid] ? control[aid].action : null;
@@ -282,6 +319,17 @@ function collect() {
         });
       }
 
+      const known = [sc, ...agentScans.values()].flatMap(x => x.tasks).find(t => t.out);
+      const dir = known ? path.dirname(known.out) : null;
+      const tasks = !proc ? [] : [
+        ...openTasks(sc.tasks, null, notes, stopped, proc.startedAt, now, dir),
+        ...[...agentScans].flatMap(([aid, asc]) => openTasks(asc.tasks, aid, notes, stopped, proc.startedAt, now, dir)),
+      ];
+      // an agent waiting on its own background task writes nothing (its notification may even say completed)
+      for (const t of tasks) {
+        const o = agents.find(x => x.id === t.owner);
+        if (o && !o.running) { o.running = true; o.state = 'waiting on tasks'; o.ms = now - o.start; }
+      }
       // a parent waiting on its children writes nothing, so it inherits their liveness
       for (const a of agents.filter(x => x.running)) {
         for (let p = agents.find(x => x.id === a.parent); p && !p.running && !p.notified; p = agents.find(x => x.id === p.parent)) {
@@ -290,7 +338,6 @@ function collect() {
       }
 
       // Claude Code marks the session idle once the turn ends, even while background agents/tasks still run
-      const tasks = proc ? openTasks(sc.tasks, notes, sc.stopped, proc.startedAt, now) : [];
       const status = !proc ? 'closed'
         : proc.status !== 'busy' && (tasks.length || agents.some(a => a.running)) ? 'background' : proc.status;
       sessions.push({
@@ -398,6 +445,16 @@ function activate(context) {
 module.exports = { activate, deactivate() {}, collect, agentDetail, transcriptMarkdown };
 
 if (require.main === module) {
+  // self-check: one notification naming two tasks marks both; an event-only one marks none
+  const tmp = path.join(os.tmpdir(), `agent-map-selfcheck-${process.pid}.jsonl`);
+  fs.writeFileSync(tmp, '<task-notification><task-id>a1</task-id><task-id>b2</task-id><status>stopped</status></task-notification>\n'
+    + '<task-notification><task-id>c3</task-id><event>tick</event></task-notification>\n');
+  const n = scan(tmp, fs.statSync(tmp)).notes; fs.unlinkSync(tmp);
+  require('assert').deepStrictEqual([...n], [['a1', 'stopped'], ['b2', 'stopped']]);
+  // self-check: a task output with an end marker counts as over, a live one does not
+  fs.writeFileSync(tmp, 'tick 1\n\n[killed]\n'); const killed = ended(tmp);
+  fs.writeFileSync(tmp, 'tick 1\ntick 2\n'); const live = ended(tmp); fs.unlinkSync(tmp);
+  require('assert').ok(killed && !live);
   const d = collect();
   for (const s of d.sessions) console.log(`${s.running ? '●' : '○'} ${s.title} [${s.project}] ${s.tokens ?? '-'} tok, ${s.agents.length} agents`);
   console.log(`claims unlinked: ${d.unlinked.length}, messages: ${d.messages.length}`);

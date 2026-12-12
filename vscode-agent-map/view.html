@@ -207,11 +207,12 @@ const meter = (n, w) => { w = w || 1e6;
 function status(a) {
   const s = String(a.state || '');
   if (s === 'running' || s === 'status requested') return ['s-run', s === 'running' ? 'running' : 'status asked', true];
-  if (s === 'waiting on agents') return ['s-wait', 'waiting', true];
+  if (s === 'waiting on agents' || s === 'waiting on tasks') return ['s-wait', 'waiting', true];
   if (s.startsWith('paused')) return ['s-pause', 'paused', true];
   if (s === 'stop requested') return ['s-bad', 'stopping', true];
   if (s === 'completed') return ['s-done', 'done', false];
-  if (s.startsWith('stopped')) return ['s-idle', 'quiet', false]; // no write for 10 min: usually finished without a notice
+  if (s === 'stopped (no activity)') return ['s-idle', 'quiet', false]; // no write for 10 min: usually finished without a notice
+  if (s.startsWith('stopped')) return ['s-idle', 'stopped', false]; // TaskStop, or killed with its session process
   if (/fail|kill|error/.test(s)) return ['s-bad', s, false];
   return ['s-idle', s === 'session closed' ? 'closed' : s || 'idle', false];
 }
@@ -242,18 +243,18 @@ function agentChips(a) {
 }
 
 function tree(s, a, byParent) {
-  const kids = byParent[a.id] || [];
+  const kids = byParent[a.id] || [], own = s.tasks.filter(t => t.owner === a.id);
   const key = s.id + ':' + a.id;
   const st = status(a);
-  if (kids.length) defaults[key] = !a.running;
-  const shut = kids.length && collapsed(key, !a.running);
+  if (kids.length || own.length) defaults[key] = !a.running;
+  const shut = (kids.length || own.length) && collapsed(key, !a.running);
   const chips = agentChips(a) + (shut ? hiddenChip(countAll(a.id, byParent)) : '');
   return `<div class="row ${state.sel === key ? 'sel' : ''}" data-key="${esc(key)}">
-      ${caret(key, shut, kids.length)}${pill(st)}
+      ${caret(key, shut, kids.length + own.length)}${pill(st)}
       <span class="name" title="${esc(a.desc)}">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
       <span class="nums"><span class="lead">${chips ? `<span class="chips">${chips}</span>` : ''}</span>
         <span title="${esc(a.model || 'model not known yet')}">${esc(model(a.model) || '—')}</span><span>${dur(a.ms)}</span>${meter(a.tokens, a.ctxWindow)}</span>
-    </div>${kids.length && !shut ? `<div class="kids">${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
+    </div>${(kids.length || own.length) && !shut ? `<div class="kids">${own.map(taskRow).join('')}${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
 function renderPulse() {
@@ -271,8 +272,11 @@ function renderPulse() {
 
 // background Bash/Monitor task: read-only row, no selection or controls
 const taskRow = t => `<div class="row"><span class="caret"></span>${pill(['s-run', 'task', true])}
-    <span class="name" title="${esc(t.label.arg || t.id)}">${esc(t.label.arg || t.id)}</span>
+    <span class="name" title="${esc(t.label.arg || t.id)}">${esc(t.label.arg || t.id)}<span class="type">task</span></span>
     <span class="nums"><span class="lead"></span><span>${esc(t.label.name)}</span><span>${dur(data.now - t.start)}</span><span></span></span></div>`;
+
+// tasks not nested under a shown agent: the session's own, or an agent hidden by a filter
+const loose = (s, ids) => s.tasks.filter(t => !t.owner || !ids.has(t.owner));
 
 function renderMaps() {
   const here = (data.here || []).map(norm);
@@ -301,7 +305,7 @@ function renderMaps() {
           <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span></span>
           <span>${esc(model(s.model))}</span><span></span>${meter(s.tokens, s.ctxWindow)}</span>
       </div>
-      ${s.tasks.length || (top.length && !shut) ? `<div class="body">${s.tasks.map(taskRow).join('')}${top.length && !shut ? top.map(a => tree(s, a, byParent)).join('') : ''}</div>` : ''}</div>`;
+      ${loose(s, ids).length || (top.length && !shut) ? `<div class="body">${loose(s, ids).map(taskRow).join('')}${top.length && !shut ? top.map(a => tree(s, a, byParent)).join('') : ''}</div>` : ''}</div>`;
   }).join('');
 }
 

@@ -17,13 +17,17 @@ mean the agent finished. Agents started by an orchestrator get no completion not
   Open sessions are shown even when older than 24h. A session Claude Code marks idle while any of its
   agents is running, or with an open background task, shows as running. A task is open from its
   `toolUseResult.backgroundTaskId` (Bash) or `.taskId` (Monitor) until a `<task-notification>`, a
-  `TaskStop`, or the Monitor's `timeoutMs`; launches before the current process started are ignored.
+  `TaskStop`, the Monitor's `timeoutMs`, or an end marker (`[exited with code N]`, `[killed]`) in its
+  output file; launches before the current process started are ignored. A task killed with its agent gets
+  no notification, so the end marker is the only signal there. Tasks a subagent starts are read from its
+  own transcript (id in the result text) and nest under it; while one runs, that agent shows "waiting".
 - **Agent** state, first match wins:
   1. session closed → grey
-  2. `<task-notification>` with `<task-id>=agentId` in any transcript of the session → its `<status>`
+  2. `<task-notification>` with `<task-id>=agentId` in any transcript of the session → its `<status>`; one notification may list several task ids (orphans after a restart), each gets that status
   3. last user/assistant turn is assistant text with no `tool_use`, untouched for 15s → completed
-  4. no transcript write for 10 min → "stopped (no activity)"
-  5. otherwise running (green)
+  4. last transcript write before the current session process started → "stopped" (agents die with it)
+  5. no transcript write for 10 min → "stopped (no activity)"
+  6. otherwise running (green)
 - A parent without its own notification inherits "running" from running children.
 
 ## Alternatives Considered
