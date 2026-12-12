@@ -39,7 +39,8 @@
   .stat { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 999px;
           background: color-mix(in srgb, var(--c, var(--idle)) 14%, transparent); font-variant-numeric: tabular-nums; }
   .stat b { font-weight: 600; }
-  .stat.zero { background: none; color: var(--muted); }
+  .stat.zero { display: none; } /* zero counts are noise; 'running' stays (keep) */
+  .stat.zero.keep, .stat.meta { display: inline-flex; background: none; color: var(--muted); }
   .spacer { flex: 1; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
   .seg button, .tog { background: none; border: 0; padding: 3px 10px; cursor: pointer; color: var(--muted); }
@@ -51,13 +52,13 @@
   .tog[aria-pressed="true"] { color: var(--fg); border-color: var(--focus); background: color-mix(in srgb, var(--focus) 12%, transparent); }
   .tog[aria-pressed="true"]::before { background: var(--focus); border-color: var(--focus); }
 
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 24px; padding: 20px 28px 48px; align-items: start; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 30vw, 400px); gap: 20px; padding: 20px 28px 48px; align-items: start; }
 
   /* ── status pill / dot ──────────────────────────────── */
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--idle)); flex-shrink: 0; }
   .live .dot, .dot.live { animation: beat 1.6s ease-out infinite; }
   @keyframes beat { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 55%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 7px; border-radius: 999px; font-size: 11px;
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 7px; border-radius: 999px; font-size: 11px; min-width: 84px;
           white-space: nowrap; background: color-mix(in srgb, var(--c, var(--idle)) 16%, transparent); }
   .s-run { --c: var(--run); } .s-wait { --c: var(--wait); } .s-pause { --c: var(--pause); }
   .s-bad { --c: var(--bad); } .s-done { --c: var(--done); } .s-idle { --c: var(--idle); }
@@ -74,16 +75,20 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .name small { color: var(--muted); font-weight: 400; margin-left: 8px; }
   .type { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: 8px; }
-  .nums { display: flex; gap: 14px; align-items: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
-  .nums .t { min-width: 52px; text-align: right; }
+  /* fixed columns (lead · model · time · tokens) so session, task and agent rows line up */
+  .nums { display: grid; grid-template-columns: auto 76px 48px 84px; gap: 12px; align-items: center; justify-items: end;
+          color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+  .nums .lead { display: flex; gap: 8px; align-items: center; }
   /* token pill: fills left→right with context use, hue green (0%) → red (100%) */
-  .tokpill { position: relative; display: inline-block; min-width: 68px; padding: 1px 9px; border-radius: 999px; text-align: right;
-             border: 1px solid var(--border); font-variant-numeric: tabular-nums; overflow: hidden; isolation: isolate; }
+  /* same box as .pill (84px, 11px text, no border so the height matches); outline drawn inset */
+  .tokpill { position: relative; display: inline-block; width: 84px; padding: 1px 8px; border-radius: 999px; text-align: right; font-size: 11px;
+             box-shadow: inset 0 0 0 1px var(--border); font-variant-numeric: tabular-nums; overflow: hidden; isolation: isolate;
+             background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
   .tokpill::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--fill); z-index: -1;
                      background: hsl(var(--hue) 70% 45% / .5); }
   .caret { width: 16px; height: 16px; display: grid; place-items: center; color: var(--muted); border-radius: 3px; user-select: none; font-size: 10px; }
   .caret[data-toggle]:hover { background: var(--hover); color: var(--fg); }
-  .body { padding: 2px 8px 8px; border-top: 1px solid var(--border); }
+  .body { padding: 2px 0 8px 8px; border-top: 1px solid var(--border); }
   .kids { margin-left: 15px; padding-left: 12px; border-left: 1px solid var(--border); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; }
   .chip { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
@@ -144,7 +149,7 @@
   th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--panel); }
   td.file { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 
-  @media (max-width: 960px) { main { grid-template-columns: 1fr; } .details { position: static; max-height: none; } }
+  @media (max-width: 1180px) { main { grid-template-columns: 1fr; } .details { position: static; max-height: none; } }
   @media (prefers-reduced-motion: reduce) { .live .dot, .dot.live { animation: none; } }
 </style>
 </head>
@@ -245,29 +250,29 @@ function tree(s, a, byParent) {
   const chips = agentChips(a) + (shut ? hiddenChip(countAll(a.id, byParent)) : '');
   return `<div class="row ${state.sel === key ? 'sel' : ''}" data-key="${esc(key)}">
       ${caret(key, shut, kids.length)}${pill(st)}
-      <span class="name">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
-      <span class="nums">${chips ? `<span class="chips">${chips}</span>` : ''}<span title="${esc(a.model || 'model not known yet')}">${esc(model(a.model) || '—')}</span><span class="t">${dur(a.ms)}</span>
-        ${meter(a.tokens, a.ctxWindow)}</span>
+      <span class="name" title="${esc(a.desc)}">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
+      <span class="nums"><span class="lead">${chips ? `<span class="chips">${chips}</span>` : ''}</span>
+        <span title="${esc(a.model || 'model not known yet')}">${esc(model(a.model) || '—')}</span><span>${dur(a.ms)}</span>${meter(a.tokens, a.ctxWindow)}</span>
     </div>${kids.length && !shut ? `<div class="kids">${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
 function renderPulse() {
   const all = data.sessions.flatMap(s => s.agents);
   const by = cls => all.filter(a => status(a)[0] === cls).length;
-  const stat = (cls, n, label, live) => `<span class="stat ${cls} ${n ? '' : 'zero'} ${live && n ? 'live' : ''}"><span class="dot"></span><b>${n}</b> ${label}</span>`;
+  const stat = (cls, n, label, live, keep) => `<span class="stat ${cls} ${n ? '' : 'zero'} ${keep ? 'keep' : ''} ${live && n ? 'live' : ''}"><span class="dot"></span><b>${n}</b> ${label}</span>`;
   const asks = (data.messages || []).filter(m => !m.verdict).length;
-  $('pulse').innerHTML = stat('s-run', by('s-run'), 'running', true) + stat('s-wait', by('s-wait'), 'waiting', true)
+  $('pulse').innerHTML = stat('s-run', by('s-run'), 'running', true, true) + stat('s-wait', by('s-wait'), 'waiting', true)
     + stat('s-pause', by('s-pause'), 'paused') + stat('s-bad', by('s-bad'), 'failed / stopping')
     + stat('s-run', data.sessions.reduce((n, s) => n + s.tasks.length, 0), 'background tasks', true)
     + stat('s-idle', data.sessions.filter(s => s.running).length, 'open sessions')
     + (asks ? stat('s-pause', asks, 'share asks') : '')
-    + `<span class="stat zero">${all.length} agents · 24h</span>`;
+    + `<span class="stat meta">${all.length} agents · 24h</span>`;
 }
 
 // background Bash/Monitor task: read-only row, no selection or controls
 const taskRow = t => `<div class="row"><span class="caret"></span>${pill(['s-run', 'task', true])}
-    <span class="name">${esc(t.label.arg || t.id)}<span class="type">${esc(t.label.name)}</span></span>
-    <span class="nums"><span class="t">${dur(data.now - t.start)}</span></span></div>`;
+    <span class="name" title="${esc(t.label.arg || t.id)}">${esc(t.label.arg || t.id)}</span>
+    <span class="nums"><span class="lead"></span><span>${esc(t.label.name)}</span><span>${dur(data.now - t.start)}</span><span></span></span></div>`;
 
 function renderMaps() {
   const here = (data.here || []).map(norm);
@@ -291,13 +296,12 @@ function renderMaps() {
     return `<div class="session ${s.running ? '' : 'dim'}">
       <div class="row shead ${state.sel === key ? 'sel' : ''}" data-key="${esc(key)}">
         ${caret(key, shut, top.length)}${pill(ss)}
-        <span class="name">${s.name ? `${esc(s.name)} · ` : ''}${esc(s.title)}<small>${esc(s.cwd ? s.cwd.split(/[\\/]/).filter(Boolean).pop() : s.project)}</small></span>
-        <span class="nums">${shut && top.length ? hiddenChip(countAll('root', byParent)) : ''}
-          <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span>
-          <span>${esc(model(s.model))}</span>${meter(s.tokens, s.ctxWindow)}</span>
+        <span class="name" title="${esc(s.title)}">${s.name ? `${esc(s.name)} · ` : ''}${esc(s.title)}<small>${esc(s.cwd ? s.cwd.split(/[\\/]/).filter(Boolean).pop() : s.project)}</small></span>
+        <span class="nums"><span class="lead">${shut && top.length ? hiddenChip(countAll('root', byParent)) : ''}
+          <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span></span>
+          <span>${esc(model(s.model))}</span><span></span>${meter(s.tokens, s.ctxWindow)}</span>
       </div>
-      ${s.tasks.length ? `<div class="body">${s.tasks.map(taskRow).join('')}</div>` : ''}
-      ${top.length && !shut ? `<div class="body">${top.map(a => tree(s, a, byParent)).join('')}</div>` : ''}</div>`;
+      ${s.tasks.length || (top.length && !shut) ? `<div class="body">${s.tasks.map(taskRow).join('')}${top.length && !shut ? top.map(a => tree(s, a, byParent)).join('') : ''}</div>` : ''}</div>`;
   }).join('');
 }
 
