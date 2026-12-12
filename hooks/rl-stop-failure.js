@@ -14,50 +14,30 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
+const { CLAUDE_DIR, paths, projectKey } = require('./fleet-paths.js');
 
-const HOME       = require('os').homedir();
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
-const HANDOFF_FILE = path.join(CLAUDE_DIR, 'rl-handoff.json');
+const HANDOFF_FILE = paths.handoff;
 
-// Find the most recently modified .jsonl for the current project directory
-function findLatestJsonl() {
+// This session's transcript: the hook input names it. Fallback: the newest .jsonl in the folder
+// Claude Code keeps for exactly this cwd (compared case-insensitively), never a look-alike project.
+function findTranscript(data) {
+  if (data.transcript_path && fs.existsSync(data.transcript_path)) return data.transcript_path;
   const projectsDir = path.join(CLAUDE_DIR, 'projects');
-  const cwd = process.cwd();
-
-  // Claude encodes project paths by replacing non-alphanumeric with '-' and collapsing runs
-  const encoded = cwd
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/[^a-zA-Z0-9/]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/\//g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-
-  // Try a few candidate encodings
-  const candidates = [];
-  if (fs.existsSync(projectsDir)) {
-    for (const dir of fs.readdirSync(projectsDir)) {
-      if (dir.toLowerCase().includes(encoded.split('-').slice(-2).join('-'))) {
-        candidates.push(path.join(projectsDir, dir));
-      }
-    }
-  }
-
+  const want = projectKey(process.cwd()).toLowerCase();
   let best = null;
   let bestMtime = 0;
-  for (const dir of candidates) {
-    if (!fs.existsSync(dir)) continue;
-    try {
-      for (const f of fs.readdirSync(dir)) {
+  try {
+    for (const dir of fs.readdirSync(projectsDir)) {
+      if (dir.toLowerCase() !== want) continue;
+      for (const f of fs.readdirSync(path.join(projectsDir, dir))) {
         if (!f.endsWith('.jsonl')) continue;
-        const fp = path.join(dir, f);
+        const fp = path.join(projectsDir, dir, f);
         const mt = fs.statSync(fp).mtimeMs;
         if (mt > bestMtime) { bestMtime = mt; best = fp; }
       }
-    } catch {}
-  }
+    }
+  } catch {}
   return best;
 }
 
@@ -116,8 +96,11 @@ $n.ShowBalloonTip(6000, '${title.replace(/'/g, "''")}', '${body.replace(/'/g, "'
 Start-Sleep -Milliseconds 6500
 $n.Dispose()
 `.trim();
+  if (process.platform !== 'win32') return;
   try {
-    execFileSync('powershell', ['-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 9000 });
+    // detached + unref: the balloon stays up 6.5 s and the hook must not wait for it
+    spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+      { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
   } catch {}
 }
 
@@ -134,7 +117,7 @@ process.stdin.on('end', () => {
   try { gitStatus = execFileSync('git', ['status', '--short'], { encoding: 'utf8', timeout: 3000 }).trim().slice(0, 500); } catch {}
 
   // Parse session for handoff data
-  const jsonlPath  = findLatestJsonl();
+  const jsonlPath  = findTranscript(data);
   const session    = parseJsonl(jsonlPath);
 
   const handoff = {

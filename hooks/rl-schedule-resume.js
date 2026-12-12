@@ -74,11 +74,9 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
-const os   = require('os');
+const { paths, samePath, validId } = require('./fleet-paths.js');
 
-const HOME       = os.homedir();
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
-const SESS_DIR   = path.join(CLAUDE_DIR, 'rl-sessions');
+const SESS_DIR   = paths.checkpoints;
 
 // Per-mode delay bounds — match the upstream tool's runtime clamp / sensible cap.
 const BOUNDS = {
@@ -97,7 +95,7 @@ function readJsonSafe(p) {
 }
 
 function loadCheckpoint(id) {
-  if (!id || !/^[a-f0-9]+$/i.test(id)) fail(`bad checkpoint id: ${id}`);
+  if (!validId(id)) fail(`bad checkpoint id: ${id}`);
   const file = path.join(SESS_DIR, `${id}.json`);
   if (!fs.existsSync(file)) fail(`no checkpoint ${id} at ${file}`);
   const r = readJsonSafe(file);
@@ -164,20 +162,20 @@ function recommend(delaySeconds, durableHint) {
   };
 }
 
+const NUDGE_MIN = 2;
+
 // Convert a fire-time `Date` into a 5-field cron expression (one-shot:
-// minute hour day-of-month month *). Nudge minute off :00 and :30 to avoid
-// the fleet-spike marks. Within ±3 minutes of the requested fire time.
+// minute hour day-of-month month *). Cron fires on whole minutes, so round up, then nudge the
+// minute off :00 and :30 to avoid the fleet-spike marks. Always later, never earlier: a fire
+// before the requested time can land before the rate-limit reset. 0 to +3 minutes.
 function buildOneShotCron(fireAt) {
-  let m = fireAt.getMinutes();
-  let h = fireAt.getHours();
-  if (m === 0)  { m = 2; }       // 12:00 → 12:02
-  else if (m === 30) { m = 28; } // 12:30 → 12:28
-  // After nudging, the date/hour are unchanged — we only nudge the minute.
-  const dom = fireAt.getDate();
-  const mon = fireAt.getMonth() + 1; // cron months are 1-indexed
+  const at = new Date(fireAt.getTime());
+  if (at.getSeconds() || at.getMilliseconds()) at.setMinutes(at.getMinutes() + 1);
+  at.setSeconds(0, 0);
+  if (at.getMinutes() % 30 === 0) at.setMinutes(at.getMinutes() + NUDGE_MIN); // 12:00 → 12:02, 12:30 → 12:32
   return {
-    expr:    `${m} ${h} ${dom} ${mon} *`,
-    nudgedFireAt: new Date(fireAt.getFullYear(), fireAt.getMonth(), dom, h, m, 0, 0),
+    expr:    `${at.getMinutes()} ${at.getHours()} ${at.getDate()} ${at.getMonth() + 1} *`, // cron months are 1-indexed
+    nudgedFireAt: at,
   };
 }
 
@@ -213,7 +211,7 @@ function cmdPrepare() {
     const summaryStr = (summary || '').toString().trim() || resume_prompt.slice(0, 120);
 
     const ckpt = loadCheckpoint(checkpoint_id);
-    if (ckpt.project_dir && ckpt.project_dir !== process.cwd()) {
+    if (ckpt.project_dir && !samePath(ckpt.project_dir, process.cwd())) {
       fail(`checkpoint ${ckpt.id} belongs to a different project (${ckpt.project_dir})`);
     }
 
@@ -287,6 +285,21 @@ function cmdPrepare() {
 
 const cmd = process.argv[2];
 if (cmd === 'prepare') cmdPrepare();
+else if (cmd === '--test') {
+  const assert = require('assert');
+  const cron = (h, m, s = 0) => buildOneShotCron(new Date(2026, 11, 31, h, m, s));
+  assert.strictEqual(cron(12, 0).expr, '2 12 31 12 *');
+  assert.strictEqual(cron(12, 30).expr, '32 12 31 12 *');          // was 28: two minutes early
+  assert.strictEqual(cron(12, 17).expr, '17 12 31 12 *');
+  assert.strictEqual(cron(12, 17, 45).expr, '18 12 31 12 *');      // seconds round up, never down
+  assert.strictEqual(cron(12, 29, 30).expr, '32 12 31 12 *');      // rounds onto :30, then nudges
+  assert.strictEqual(cron(23, 59, 30).expr, '2 0 1 1 *');          // rolls over hour, day, month
+  for (const [h, m, s] of [[12, 0, 0], [12, 30, 0], [12, 17, 45], [23, 59, 30]]) {
+    const want = new Date(2026, 11, 31, h, m, s);
+    assert.ok(buildOneShotCron(want).nudgedFireAt >= want);
+  }
+  console.log('ok');
+}
 else {
   process.stderr.write('Usage: rl-schedule-resume.js prepare   (reads stdin JSON)\n');
   process.exit(1);

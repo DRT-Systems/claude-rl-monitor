@@ -77,7 +77,7 @@ List files as concretely as you can (explicit paths; a directory only if the age
 
 ## EXECUTE mode
 
-Pick `<role>`: default to `explorer` (read-only), `worker` (edits + tests), `researcher` (docs) or `architect` (plans, deep reviews; pinned opus); never `general-purpose` unless none fits. If the caller names a role, use exactly that role; if it is not an available subagent type, stop and report it — never substitute another role.
+Pick `<role>`: default to `explorer` (read-only), `worker` (edits + tests), `researcher` (docs) or `architect` (plans, deep reviews; pinned Fable); never `general-purpose` unless none fits. If the caller names a role, use exactly that role; if it is not an available subagent type, stop and report it — never substitute another role.
 
 **Model.** The model is a parameter of the Agent/Task call, not text in the prompt:
 

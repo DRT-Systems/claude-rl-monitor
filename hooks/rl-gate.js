@@ -2,7 +2,7 @@
 // PreToolUse hook — hard-blocks tool calls when 5h/7d utilization exceeds the
 // threshold. Two modes:
 //   1. Task/Agent dispatch (any context): block NEW subagent spawns at threshold.
-//   2. Bash/Edit/Write/MultiEdit in SUBAGENT context: block subagent's next
+//   2. Bash/PowerShell/Edit/Write/MultiEdit in SUBAGENT context: block subagent's next
 //      tool call at threshold and instruct it to checkpoint + return.
 //
 // Subagent context detected via presence of `agent_id` in hook stdin (Claude
@@ -16,8 +16,9 @@
 // rl-release.js (SubagentStop) releases the claim when the subagent ends.
 // No FILES line → budget check only.
 //
-// Whitelist: Bash commands containing "rl-checkpoint" are always allowed,
-// so a subagent can save its checkpoint after being blocked.
+// Whitelist: a Bash command that is exactly one helper call (rl-checkpoint, rl-schedule-resume,
+// rl-claims, rl-memory-bank, rl-budget under a hooks/ folder) is always allowed, so a subagent
+// can save its checkpoint after being blocked.
 //
 // Reads ~/.claude/.rl_cache.json (written by the VS Code extension every ~5 min).
 // Fail-open when cache is missing/stale.
@@ -32,26 +33,25 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
-const os   = require('os');
 const { spawnSync } = require('child_process');
+const { CLAUDE_DIR, paths } = require('./fleet-paths.js');
 
 const CLAIMS_JS  = path.join(__dirname, 'rl-claims.js');
-const NAMES_FILE = path.join(os.homedir(), '.claude', 'rl-session-names.json');
+const NAMES_FILE = paths.names;
 // Links a claim to its subagent transcript; rl-release.js computes the same key.
 const promptKey = p => String(p || '').replace(/\s+/g, ' ').trim().slice(0, 300);
 
-const CACHE_FILE = path.join(os.homedir(), '.claude', '.rl_cache.json');
+const CACHE_FILE = paths.usageCache;
 const CACHE_MAX_AGE_MS = 15 * 60 * 1000;
 
 const T_5H     = parseInt(process.env.CLAUDE_RL_THRESHOLD_5H     || '85', 10);
 const T_7D     = parseInt(process.env.CLAUDE_RL_THRESHOLD_7D     || '85', 10);
 const T_SONNET = parseInt(process.env.CLAUDE_RL_THRESHOLD_SONNET || '85', 10);
 const T_FABLE  = parseInt(process.env.CLAUDE_RL_THRESHOLD_FABLE  || '85', 10);
-// Agent definitions live in Claude Code's config root, which CLAUDE_CONFIG_DIR
-// overrides. The usage cache stays in ~/.claude: the extension always writes it there.
-const AGENTS_DIR = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'agents');
+// Agent definitions live in Claude Code's config root (fleet-paths.js: CLAUDE_CONFIG_DIR aware).
+const AGENTS_DIR = path.join(CLAUDE_DIR, 'agents');
 
-const SUBAGENT_WORK_TOOLS = new Set(['Bash', 'Edit', 'Write', 'MultiEdit']);
+const SUBAGENT_WORK_TOOLS = new Set(['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit']);
 const DISPATCH_TOOLS      = new Set(['Task', 'Agent']);
 const EDIT_ROLES          = new Set(['worker', 'architect']);
 
@@ -62,7 +62,8 @@ function passthrough(rawIn) {
 
 function block(reason, rawIn) {
   process.stdout.write(rawIn);
-  process.stderr.write(`[rl-gate] BLOCKED: ${reason}\n`);
+  // no control characters (newlines, ESC sequences): file, session and model names all land in this text
+  process.stderr.write(`[rl-gate] BLOCKED: ${String(reason).replace(/[\x00-\x1f\x7f]+/g, ' ')}\n`);
   process.exit(2);
 }
 
@@ -71,16 +72,22 @@ function isSubagentContext(input) {
 }
 
 function isCheckpointCommand(input) {
-  if (input?.tool_name !== 'Bash') return false;
+  const tool = input?.tool_name;
+  if (tool !== 'Bash' && tool !== 'PowerShell') return false;
   const cmd = String(input?.tool_input?.command || '');
-  // all rl-*.js helpers (checkpoint, schedule-resume, claims, memory-bank): DEFER needs them at the threshold
-  return /rl-[a-z-]+\.js/.test(cmd);
+  return (tool === 'PowerShell' ? HELPER_CMD_PS : HELPER_CMD).test(cmd);
 }
+// DEFER needs these helpers at the threshold. The whole command must be one helper call under a hooks/
+// folder, optionally fed by echo/printf, with plain arguments. A command that merely contains
+// "rl-x.js" (`rl-x.js; <anything>`) does not pass.
+const HELPER_CMD = /^\s*(?:(?:echo|printf)\s+(?:'[^']*'|"[^"`$]*")\s*\|\s*)?node\s+(?:"[^"`$]*|[^\s"'`$;|&<>()]*)hooks[\\/]rl-(?:checkpoint|schedule-resume|claims|memory-bank|budget)\.js"?(?:[ \t]+[^;|&<>`$()\r\n]*)?\s*$/;
+// PowerShell: same shape, plus the call operator (`& node "…\hooks\rl-x.js" save`).
+const HELPER_CMD_PS = new RegExp(HELPER_CMD.source.replace('node\\s+', '(?:&\\s+)?node\\s+'));
 
 function readCache() {
   try {
     const obj = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-    if (Date.now() - obj.ts > CACHE_MAX_AGE_MS) return null;
+    if (!(Date.now() - obj.ts <= CACHE_MAX_AGE_MS)) return null; // a missing or bad ts counts as stale
     return obj.data;
   } catch {
     return null;
@@ -105,19 +112,47 @@ function scoped(cache, model, legacy) {
            : { pct: Math.round(legacy?.utilization || 0), reset: legacy?.resets_at };
 }
 
-// Model the dispatch will run on: explicit `model` param, else the agent
-// definition's frontmatter, else the subagent_type name itself.
-function dispatchModel(toolInput) {
-  if (toolInput?.model) return String(toolInput.model).toLowerCase();
-  const type = String(toolInput?.subagent_type || '');
-  // Only plain agent names map to a file; anything else (paths, plugin:agent) skips the read.
-  if (!/^[A-Za-z0-9_-]+$/.test(type)) return type.toLowerCase();
+// The session's current model. PreToolUse input does not carry it, so take it from the last
+// assistant turn in the final 256 KB of the transcript (the Agent Map reads it the same way).
+// ponytail: a subagent that dispatches is judged on the main session's model, not its own
+function sessionModel(file) {
   try {
-    const def = fs.readFileSync(path.join(AGENTS_DIR, `${type}.md`), 'utf8');
-    const m = def.match(/^model:\s*(\S+)/m);
-    if (m) return m[1].toLowerCase();
+    const fd = fs.openSync(file, 'r');
+    let text;
+    try {
+      const size = fs.fstatSync(fd).size, n = Math.min(size, 262144), buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, size - n);
+      text = buf.toString('utf8');
+    } finally { fs.closeSync(fd); }
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"type":"assistant"')) continue;
+      try {
+        const m = JSON.parse(lines[i]).message;
+        if (m && m.model && m.model !== '<synthetic>') return String(m.model);
+      } catch {}
+    }
   } catch {}
-  return type.toLowerCase();
+  return null;
+}
+
+// Model the dispatch will run on: explicit `model` param, else the agent definition's
+// frontmatter. `inherit` or a definition without a model line means the session's own model.
+function dispatchModel(input) {
+  const ti = input?.tool_input || {};
+  const type = String(ti.subagent_type || '');
+  let model = ti.model ? String(ti.model) : null;
+  // Only plain agent names map to a file; anything else (paths, plugin:agent) skips the read.
+  if (!model && /^[A-Za-z0-9_-]+$/.test(type)) {
+    try {
+      const def = fs.readFileSync(path.join(AGENTS_DIR, `${type}.md`), 'utf8');
+      const m = def.match(/^model:[ \t]*["']?([^\s"'#]+)/m);
+      model = m ? m[1] : 'inherit';
+    } catch {}
+  }
+  if (model && model.toLowerCase() === 'inherit') model = sessionModel(input?.transcript_path) || 'inherit';
+  // ponytail: a type without a definition file (built-in or plugin agent) is matched on its name only, as before
+  return (model || type).toLowerCase();
 }
 
 function sessionTag(input) {
@@ -158,8 +193,7 @@ function claimFiles(input, raw) {
       `File held by another subagent of THIS session (${tag}), most likely still running: ` +
       own.map(c => `${c.file} (claim ${c.claim_id})`).join('; ') +
       `. Wait for it to finish (SubagentStop releases the claim), then retry. ` +
-      `Only if that subagent is already done: node ~/.claude/hooks/rl-claims.js release <claim id>`
-        .replace(/[\x00-\x1f\x7f]+/g, ' '),
+      `Only if that subagent is already done: node ~/.claude/hooks/rl-claims.js release <claim id>`,
       raw
     );
   }
@@ -167,8 +201,7 @@ function claimFiles(input, raw) {
   return block(
     `File claim conflict: ${list}. Do not dispatch onto these files. Ask the holder: ` +
     `echo '{"from":"${tag}","file":"<path>","text":"<what you change and why>"}' | node ~/.claude/hooks/rl-claims.js ask  ` +
-    `— dispatch other work meanwhile, check  node ~/.claude/hooks/rl-claims.js inbox ${tag}  and retry this dispatch once approved.`
-      .replace(/[\x00-\x1f\x7f]+/g, ' '),
+    `— dispatch other work meanwhile, check  node ~/.claude/hooks/rl-claims.js inbox ${tag}  and retry this dispatch once approved.`,
     raw
   );
 }
@@ -199,8 +232,7 @@ process.stdin.on('end', () => {
   const ps = sn.pct, pf = fb.pct;
 
   if (isDispatch) {
-    // no control characters (newlines, ESC sequences): the value lands in the stderr block reason
-    const subagentModel = dispatchModel(input?.tool_input).replace(/[\x00-\x1f\x7f]+/g, ' ');
+    const subagentModel = dispatchModel(input);
     const isSonnet = subagentModel.includes('sonnet');
     const isFable  = subagentModel.includes('fable');
 

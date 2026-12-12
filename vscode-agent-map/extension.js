@@ -15,14 +15,14 @@ const fs   = require('fs');
 const path = require('path');
 const os   = require('os');
 
-const CLAUDE   = path.join(os.homedir(), '.claude');
+const CLAUDE   = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'); // same rule as hooks/fleet-paths.js
 const PROJECTS = path.join(CLAUDE, 'projects');
 const CLAIMS   = path.join(CLAUDE, 'rl-claims', 'claims.json');
 const CONTROL  = path.join(CLAUDE, 'agent-map', 'control.json'); // read by hooks/agent-control.js
 const DAY_MS   = 24 * 3600 * 1000;
 const SESSIONS = path.join(CLAUDE, 'sessions');
 const NAMES    = path.join(CLAUDE, 'rl-session-names.json'); // first names from hooks/rl-session-name.js
-const CTXWIN   = path.join(CLAUDE, 'agent-map', 'context-window.json'); // written by hooks/rl-statusline.js
+const CTXDIR   = path.join(CLAUDE, 'agent-map', 'ctx'); // one file per session, written by hooks/rl-statusline.js
 const SETTLE_MS = 15 * 1000; // a text-only last reply must sit this long before we call the agent finished
 // ponytail: no transcript write for 10 min → treat as stopped (orphaned children get no completion notice); raise if you run >10 min single tool calls
 const STALE_MS = 10 * 60 * 1000;
@@ -142,6 +142,8 @@ function cached(file, st, fn) {
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const stat     = f => { try { return fs.statSync(f); } catch { return null; } };
 const ls       = d => { try { return fs.readdirSync(d); } catch { return []; } };
+// context window the statusline measured for a session; 0 when it has not reported one
+const ctxWinOf = id => { try { return Number(fs.readFileSync(path.join(CTXDIR, id), 'utf8')) || 0; } catch { return 0; } };
 
 // ponytail: reads only the last 512 KB of a transcript; title/usage lines repeat often enough to be in there
 function tailObjects(file, size) {
@@ -290,7 +292,6 @@ function collect() {
   const { claims, messages } = loadClaims();
   const sessions = [];
   const control = readJson(CONTROL) || {};
-  const ctxWin = readJson(CTXWIN) || {};
   const settings = readJson(path.join(CLAUDE, 'settings.json'));
 
   for (const proj of ls(PROJECTS)) {
@@ -303,6 +304,7 @@ function collect() {
       if (!st || (now - st.mtimeMs > DAY_MS && !live.has(id))) continue; // open sessions always show
       const sum = summarize(file, st);
       const proc = live.get(id) || null;
+      const win = ctxWinOf(id);
 
       const agents = [];
       const sub = path.join(pdir, id, 'subagents');
@@ -342,7 +344,7 @@ function collect() {
         agents.push({
           id: aid, parent: meta.parentAgentId || null, type: meta.agentType || '?',
           desc: meta.description || meta.agentType || aid, model: a.model || meta.model || null,
-          ctxWindow: (a.model || meta.model) === sum.model && ctxWin[id] ? ctxWin[id] : windowFor(a.model || meta.model, settings),
+          ctxWindow: (a.model || meta.model) === sum.model && win ? win :windowFor(a.model || meta.model, settings),
           tokens: a.tokens ?? null, start, ms: end - start, running, notified: !!note, ctl, lastText: a.lastText || null,
           file: jst ? jf : null, activity: running ? a.activity || null : null,
           state: running && ctl ? { pause: 'paused (holds at next tool call)', stop: 'stop requested', status: 'status requested' }[ctl] : state,
@@ -373,7 +375,7 @@ function collect() {
         : proc.status !== 'busy' && (tasks.length || agents.some(a => a.running)) ? 'background' : proc.status;
       sessions.push({
         id, project: proj, cwd: sum.cwd, title: sum.title || proj, model: sum.model, tokens: sum.tokens,
-        mtime: st.mtimeMs, running: !!proc, status, tasks, ctxWindow: ctxWin[id] || windowFor(sum.model, settings), name: proc ? proc.name : null, agents,
+        mtime: st.mtimeMs, running: !!proc, status, tasks, ctxWindow: win || windowFor(sum.model, settings), name: proc ? proc.name : null, agents,
       });
     }
   }

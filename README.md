@@ -90,7 +90,7 @@ Per-component READMEs hold the details:
 | Directory | Covers |
 |---|---|
 | [`vscode-extension/README.md`](vscode-extension/README.md) | Extension build, install, settings, polling behavior |
-| [`hooks/README.md`](hooks/README.md) | All 9 hooks (visibility + orchestration), state files, env-var override knobs |
+| [`hooks/README.md`](hooks/README.md) | All 13 hooks (visibility, orchestration, coordination), state files, env-var override knobs |
 | [`skills/README.md`](skills/README.md) | The `budget-check` skill and decision matrix |
 | [`agents/README.md`](agents/README.md) | The `budget-orchestrator` agent and its protocol |
 | [`commands/README.md`](commands/README.md) | The `/rl-resume` slash command |
@@ -130,6 +130,7 @@ claude-rl-monitor/
 │   ├── package.json
 │   ├── README.md                  ← extension docs
 │   └── CHANGELOG.md
+├── vscode-agent-map/              ← Agent Map panel: sessions, subagents, tasks, claims
 ├── hooks/
 │   ├── rl-statusline.js           ← terminal statusLine
 │   ├── rl-warn.js                 ← UserPromptSubmit warning at >=80%
@@ -140,6 +141,12 @@ claude-rl-monitor/
 │   ├── rl-checkpoint.js           ← suspended-execution ledger
 │   ├── rl-memory-bank.js          ← Cline 6-file hierarchy
 │   ├── rl-schedule-resume.js      ← atomic resume-prep for ScheduleWakeup / CronCreate
+│   ├── rl-claims.js               ← file-claim board
+│   ├── rl-release.js              ← SubagentStop: release the dispatch's claim
+│   ├── rl-session-name.js         ← SessionStart: first name per session
+│   ├── agent-control.js           ← PreToolUse: Agent Map pause / stop / status
+│   ├── fleet-paths.js             ← shared: state paths, path comparison
+│   ├── *.test.js                  ← self-checks (node hooks/<name>.test.js)
 │   └── README.md                  ← hooks docs
 ├── skills/
 │   ├── budget-check/SKILL.md

@@ -20,10 +20,9 @@
 const fs   = require('fs');
 const path = require('path');
 
-const HOME         = require('os').homedir();
-const CLAUDE_DIR   = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
-const HANDOFF_FILE = path.join(CLAUDE_DIR, 'rl-handoff.json');
-const SESS_DIR     = path.join(CLAUDE_DIR, 'rl-sessions');
+const { paths, samePath } = require('./fleet-paths.js');
+const HANDOFF_FILE = paths.handoff;
+const SESS_DIR     = paths.checkpoints;
 const MAX_AGE_MS   = 8 * 3600 * 1000; // ignore handoffs older than 8 hours
 
 function readJsonSafe(p) {
@@ -39,7 +38,7 @@ function loadHandoff() {
     try { fs.unlinkSync(HANDOFF_FILE); } catch {}
     return null;
   }
-  if (h.project_dir && h.project_dir !== process.cwd()) return null;
+  if (h.project_dir && !samePath(h.project_dir, process.cwd())) return null;
   // Consume (one-shot)
   try { fs.unlinkSync(HANDOFF_FILE); } catch {}
   return h;
@@ -52,7 +51,7 @@ function loadPendingCheckpoints() {
   return entries
     .filter(f => f.endsWith('.json'))
     .map(f => readJsonSafe(path.join(SESS_DIR, f)))
-    .filter(r => r && r.project_dir === process.cwd())
+    .filter(r => r && samePath(r.project_dir, process.cwd()))
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 }
 
@@ -116,7 +115,7 @@ function renderCheckpoints(records) {
 
 // File-claim board (rl-claims.js) — all sessions on this machine, not just cwd.
 function renderClaims() {
-  const s = readJsonSafe(path.join(CLAUDE_DIR, 'rl-claims', 'claims.json'));
+  const s = readJsonSafe(paths.claims);
   const claims = (s?.claims || []).filter(c => Date.now() - Date.parse(c.claimed_at) < 24 * 3600 * 1000);
   const open   = (s?.messages || []).filter(m => !m.verdict);
   if (!claims.length && !open.length) return null;

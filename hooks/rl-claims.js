@@ -18,11 +18,11 @@
 'use strict';
 const fs     = require('fs');
 const path   = require('path');
-const os     = require('os');
 const crypto = require('crypto');
+const { paths } = require('./fleet-paths.js');
 
-const DIR   = path.join(os.homedir(), '.claude', 'rl-claims');
-const STORE = path.join(DIR, 'claims.json');
+const DIR   = paths.claimsDir;
+const STORE = paths.claims;
 const LOCK  = STORE + '.lock';
 // ponytail: claims expire after 24h so dead sessions don't hold files forever; add heartbeats if agents run longer
 const STALE_MS = 24 * 3600 * 1000;
@@ -43,16 +43,37 @@ function load() {
   } catch { return { claims: [], released: [], messages: [] }; }
 }
 
-// ponytail: lockfile + busy-wait, fine for a handful of sessions; swap for proper-lockfile if contention shows
+const LOCK_WAIT_MS  = 5000;  // give up after waiting this long
+const LOCK_STALE_MS = 10000; // a holder needs milliseconds; an older lock was left by a crashed process
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// ponytail: lockfile + 25 ms sleeps, fine for a handful of sessions; swap for proper-lockfile if contention shows
+function lock() {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(LOCK, 'wx')); return; } catch {}
+    try {
+      if (Date.now() - fs.statSync(LOCK).mtimeMs > LOCK_STALE_MS) {
+        // Take a stale lock over by rename, never by unlink: one process wins the rename, the
+        // others get ENOENT and retry.
+        const mine = `${LOCK}.${process.pid}.${newId()}`;
+        fs.renameSync(LOCK, mine);
+        // Between our stat and our rename another process may have swapped the stale lock for a live
+        // one. Then the file we took is fresh: put it back (link fails if a newer lock exists).
+        // ponytail: a third process that takes the lock inside that gap can still overlap with the holder; needs a crashed holder plus a three-way race
+        if (Date.now() - fs.statSync(mine).mtimeMs <= LOCK_STALE_MS) { try { fs.linkSync(mine, LOCK); } catch {} }
+        fs.unlinkSync(mine);
+        continue;
+      }
+    } catch {}
+    if (Date.now() > until) { process.stderr.write('rl-claims: store locked\n'); process.exit(1); }
+    sleep(25);
+  }
+}
+
 function withStore(fn) {
   fs.mkdirSync(DIR, { recursive: true });
-  const until = Date.now() + 5000;
-  for (;;) {
-    try { fs.closeSync(fs.openSync(LOCK, 'wx')); break; } catch {
-      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 10000) fs.unlinkSync(LOCK); } catch {}
-      if (Date.now() > until) { process.stderr.write('rl-claims: store locked\n'); process.exit(1); }
-    }
-  }
+  lock();
   try {
     const s = load();
     const out = fn(s);

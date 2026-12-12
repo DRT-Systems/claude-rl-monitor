@@ -1,19 +1,19 @@
 {
-  "_comment": "Snippet to merge into ~/.claude/settings.json. Replace any existing 'statusLine' entry. Add the UserPromptSubmit, StopFailure and SubagentStop blocks under 'hooks'. Add the SessionStart block alongside any existing SessionStart hooks. Both SessionStart hooks can run side by side: Claude Code joins the additionalContext of every hook, and only rl-session-name.js sets sessionTitle.",
+  "_comment": "Snippet to merge into ~/.claude/settings.json. Replace <HOME> with your home folder, forward slashes, no trailing slash (C:/Users/you or /home/you): only cmd.exe expands %USERPROFILE%, and Claude Code runs hook commands through Git Bash or PowerShell. Replace any existing 'statusLine' entry. Add the UserPromptSubmit, StopFailure and SubagentStop blocks under 'hooks'. Add the SessionStart block alongside any existing SessionStart hooks. Both SessionStart hooks can run side by side: Claude Code joins the additionalContext of every hook, and only rl-session-name.js sets sessionTitle.",
 
   "statusLine": {
     "type": "command",
-    "command": "node \"%USERPROFILE%/.claude/hooks/rl-statusline.js\""
+    "command": "node \"<HOME>/.claude/hooks/rl-statusline.js\""
   },
 
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Task|Agent|Bash|Edit|Write|MultiEdit",
+        "matcher": "Task|Agent|Bash|PowerShell|Edit|Write|MultiEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-gate.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-gate.js\"",
             "timeout": 5
           }
         ]
@@ -23,7 +23,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/agent-control.js\"",
+            "command": "node \"<HOME>/.claude/hooks/agent-control.js\"",
             "timeout": 600
           }
         ]
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-warn.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-warn.js\"",
             "timeout": 5
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-stop-failure.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-stop-failure.js\"",
             "timeout": 15,
             "async": true
           }
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-release.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-release.js\"",
             "timeout": 10
           }
         ]
@@ -75,12 +75,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-session-start.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-session-start.js\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "node \"%USERPROFILE%/.claude/hooks/rl-session-name.js\"",
+            "command": "node \"<HOME>/.claude/hooks/rl-session-name.js\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"<HOME>/.claude/hooks/rl-memory-bank.js\" init",
             "timeout": 5
           }
         ]

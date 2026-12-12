@@ -3,9 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const HOME = require('os').homedir();
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
-const RL_WARN_FILE = path.join(CLAUDE_DIR, '.rl_warn');
+const { CLAUDE_DIR, paths } = require('./fleet-paths.js');
+const RL_WARN_FILE = paths.warnFlag;
 const CAVEMAN_FLAG = path.join(CLAUDE_DIR, '.caveman-active');
 
 const ESC = '\x1b';
@@ -51,15 +50,23 @@ process.stdin.on('end', () => {
   let data = {};
   try { data = JSON.parse(raw); } catch {}
 
-  // Agent Map reads this: the transcript does not record the model's context window size
+  // Agent Map reads this: the transcript does not record the model's context window size.
+  // One small file per session, so concurrent statuslines never share a read-modify-write.
   const win = data?.context_window?.context_window_size;
-  if (data?.session_id && win) {
-    const f = path.join(CLAUDE_DIR, 'agent-map', 'context-window.json');
-    let all = {};
-    try { all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch {}
-    if (all[data.session_id] !== win) {
-      all[data.session_id] = win;
-      try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); } catch {}
+  if (win && /^[A-Za-z0-9_-]{1,128}$/.test(String(data?.session_id || ''))) {
+    const f = path.join(paths.ctxDir, data.session_id);
+    let have = null;
+    try { have = fs.readFileSync(f, 'utf8'); } catch {}
+    if (have !== String(win)) {
+      try {
+        fs.mkdirSync(paths.ctxDir, { recursive: true });
+        fs.writeFileSync(f, String(win));
+        // prune on write (rare): sessions gone for a week. A live session rewrites its own file on its next tick.
+        for (const n of fs.readdirSync(paths.ctxDir)) {
+          const p = path.join(paths.ctxDir, n);
+          try { if (Date.now() - fs.statSync(p).mtimeMs > 7 * 24 * 3600 * 1000) fs.unlinkSync(p); } catch {}
+        }
+      } catch {}
     }
   }
 
@@ -75,7 +82,7 @@ process.stdin.on('end', () => {
   // usage cache the VS Code extension writes (limits[], kind 'weekly_scoped').
   let fablePct = null;
   try {
-    const cache = JSON.parse(fs.readFileSync(path.join(HOME, '.claude', '.rl_cache.json'), 'utf8'));
+    const cache = JSON.parse(fs.readFileSync(paths.usageCache, 'utf8'));
     const l = (cache?.data?.limits || []).find(x =>
       x.kind === 'weekly_scoped' && x.scope?.model?.display_name?.toLowerCase() === 'fable');
     if (l && Date.now() - cache.ts < 15 * 60 * 1000) fablePct = l.percent ?? null;
@@ -120,7 +127,7 @@ process.stdin.on('end', () => {
 
   // File claims from rl-claims.js (agents holding files / open share requests)
   try {
-    const s = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, 'rl-claims', 'claims.json'), 'utf8'));
+    const s = JSON.parse(fs.readFileSync(paths.claims, 'utf8'));
     const live = (s.claims || []).filter(x => Date.now() - Date.parse(x.claimed_at) < 24 * 3600 * 1000);
     const open = (s.messages || []).filter(m => !m.verdict).length;
     if (live.length) parts.push(`${c('90')}│${RESET} ${c('36')}claims:${live.length}${RESET}` + (open ? ` ${c('33')}asks:${open}${RESET}` : ''));

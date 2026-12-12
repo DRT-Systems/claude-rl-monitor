@@ -1,9 +1,10 @@
 # claude-rl-monitor — Claude Code hooks
 
-Nine Node.js scripts for the Claude Code CLI, split across two responsibilities:
+Thirteen Node.js scripts for the Claude Code CLI, split across three responsibilities, plus the shared module `fleet-paths.js` (state paths, path comparison):
 
 - **Visibility** (4 scripts) — show usage in the statusline, warn before the wall, save state when the wall is hit, replay state in the next session (now also surfaces pending checkpoints).
-- **Orchestration** (5 scripts) — gate subagent dispatch on budget, query budget for planning, persist suspended-execution state, manage a Cline-style memory bank, prepare a validated cron-resume payload.
+- **Orchestration** (6 scripts) — gate subagent dispatch on budget, release file claims, query budget for planning, persist suspended-execution state, manage a Cline-style memory bank, prepare a validated cron-resume payload.
+- **Coordination** (3 scripts) — the file-claim board, session names, Agent Map controls.
 
 ## Install
 
@@ -34,6 +35,16 @@ Then merge [`../docs/settings-example.json`](../docs/settings-example.json) into
 | `rl-memory-bank.js` | CLI utility | Cline-style 6-file memory bank. Subcommands: `init [path]`, `read [--all]`, `append <file>`. Files: `projectbrief.md`, `productContext.md`, `systemPatterns.md`, `techContext.md`, `activeContext.md`, `progress.md` (the last two are "hot"; reload first on resume). |
 | `rl-schedule-resume.js` | CLI utility | Atomic resume-prep for both schedulers. Validates a checkpoint exists, lazy-inits + appends a fallback note to `memory-bank/progress.md`, and emits payloads bounded per scheduler: `wakeup` (`{delaySeconds, prompt, reason}`, delay ≤ 3600) for `ScheduleWakeup`, `cron` (`{cron, prompt, recurring:false, durable}`, delay ≤ 604800, off-minute jitter) for `CronCreate`. When `mode` is omitted, emits both shapes plus a `recommendation` so the orchestrator surfaces the choice to the user. Does not call any Claude tool itself; the on-disk side effects make the resume recoverable via the SessionStart auto-surface even if no scheduler fires. Subcommand: `prepare` (reads stdin JSON). |
 
+## Files — coordination
+
+| File | Hook event / invocation | Purpose |
+|---|---|---|
+| `rl-claims.js` | CLI utility | The machine-wide file-claim board: `claim`, `release`, `list`, `ask`, `inbox`, `reply`. Used by `rl-gate.js` (claims the `FILES:` lines of a dispatch), `rl-release.js` and the `budget-orchestrator`. See [ADR-0001](../docs/adr/0001-advisory-file-claims.md). |
+| `rl-session-name.js` | `SessionStart` | Gives each session a first name that no other live session holds and tells the session its name. `who <Name>` prints the SendMessage address of the live session with that name. |
+| `agent-control.js` | `PreToolUse(*)`, timeout 600 | Lets the Agent Map pause, resume, stop or ping a subagent. Reads `agent-map/control.json`; holds a paused subagent's tool call for up to 9 minutes, denies it for stop and status requests. Never touches main-session tool calls. |
+
+Self-checks: `node hooks/fleet-paths.js`, `node hooks/rl-session-name.js --test`, and every `hooks/*.test.js` (`for f in hooks/*.test.js; do node "$f" || break; done`).
+
 ## State files
 
 All under `~/.claude/`:
@@ -46,6 +57,12 @@ All under `~/.claude/`:
 | `.rl_cache.json` | VS Code extension | `rl-gate.js`, `rl-budget.js` | 1 hour (15 min stale threshold for the gate) |
 | `rl-sessions/<id>.json` | subagent (via `rl-checkpoint.js save`) | `rl-session-start.js` (lists for cwd), `budget-orchestrator` (via `rl-checkpoint.js list/show/consume`), `rl-schedule-resume.js prepare` (validates) | until consumed |
 | `<project>/memory-bank/*.md` | `rl-memory-bank.js append`, `rl-schedule-resume.js prepare` (lazy-inits + appends `progress.md`) | `rl-memory-bank.js read` | persistent in repo |
+| `rl-claims/claims.json` | `rl-claims.js` | `rl-gate.js`, `rl-release.js`, `rl-statusline.js`, `rl-session-start.js`, Agent Map | claims and messages expire after 24 hours |
+| `rl-session-names.json` | `rl-session-name.js` | `rl-gate.js` (claim owner), Agent Map | one week after the session ended |
+| `agent-map/control.json` | Agent Map | `agent-control.js` | until the action is resumed or answered |
+| `agent-map/ctx/<session id>` | `rl-statusline.js` | Agent Map | one week without a write |
+
+All of these live under `CLAUDE_CONFIG_DIR` when it is set. The VS Code extensions use the same rule, so start VS Code with the same variable.
 
 ## Override knobs (env vars)
 
@@ -54,6 +71,7 @@ All under `~/.claude/`:
 | `CLAUDE_RL_THRESHOLD_5H` | 85 | `rl-gate.js`, `rl-budget.js` |
 | `CLAUDE_RL_THRESHOLD_7D` | 85 | `rl-gate.js`, `rl-budget.js` |
 | `CLAUDE_RL_THRESHOLD_SONNET` | 85 | `rl-gate.js`, `rl-budget.js` |
+| `CLAUDE_RL_THRESHOLD_FABLE` | 85 | `rl-gate.js`, `rl-budget.js` |
 | `CLAUDE_RL_PER_AGENT_5H_PCT` | 5 | `rl-budget.js` (used to compute `max_subagents`) |
 | `CLAUDE_RL_GATE_DISABLED` | (unset) | `rl-gate.js` — set to `1` to bypass the gate entirely |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | all hooks (overrides Claude Code config root) |

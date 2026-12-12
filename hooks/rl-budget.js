@@ -23,9 +23,9 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
-const os   = require('os');
+const { paths } = require('./fleet-paths.js');
 
-const CACHE_FILE = path.join(os.homedir(), '.claude', '.rl_cache.json');
+const CACHE_FILE = paths.usageCache;
 
 const T_5H     = parseInt(process.env.CLAUDE_RL_THRESHOLD_5H     || '85', 10);
 const T_7D     = parseInt(process.env.CLAUDE_RL_THRESHOLD_7D     || '85', 10);
@@ -60,8 +60,9 @@ try { cacheObj = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')); } catch (e) {
 }
 
 const data = cacheObj.data || {};
-const ageMin = Math.floor((Date.now() - cacheObj.ts) / 60000);
-const stale = ageMin > 15;
+// a cache without a usable timestamp is stale, not fresh
+const ageMin = Number.isFinite(cacheObj.ts) ? Math.floor((Date.now() - cacheObj.ts) / 60000) : null;
+const stale = ageMin === null || ageMin > 15;
 
 // Per-model weekly caps now arrive in limits[] (kind 'weekly_scoped'); the old
 // seven_day_<model> buckets are null. Fall back to the legacy bucket if present.

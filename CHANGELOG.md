@@ -19,12 +19,24 @@ Each version here is a GitHub release with the same tag (`v1.3.0` and later). En
 - **`vscode-agent-map`** — agent completion uses the subagent `.meta.json` `finished` flag, `SubagentHandback`, multi-task notifications and the task output end marker (`[exited with code N]` / `[killed]`); agents last written before a session restart show "stopped (session restarted)". See ADR-0003.
 - **`vscode-agent-map`** — transcripts are scanned incrementally (only appended bytes are read).
 - **`vscode-agent-map`** — layout: aligned columns, equal pill sizes, responsive detail pane.
+- **State location** — every hook and both extensions resolve state under `CLAUDE_CONFIG_DIR` when it is set, through one table in the new `hooks/fleet-paths.js`. Before, half of the hooks used `~/.claude` regardless, so checkpoints and claims were written in one place and read from another. Without `CLAUDE_CONFIG_DIR` nothing moves.
+- **`hooks/rl-statusline.js`**, **`vscode-agent-map`** (0.0.29) — the context window size is kept in one small file per session (`agent-map/ctx/<session id>`), pruned after a week, instead of one shared JSON file that concurrent statuslines rewrote without a lock.
 
 ### Fixed
 
 - **`vscode-agent-map`** — background tasks were dropped in 0.0.26–0.0.27 (a shadowed variable made every launch parse fail).
 - **`vscode-agent-map`** — only real `<task-notification>` messages count; the same tags quoted in a tool result or reply no longer mark a task or agent done. TaskStop is read from the tool call input only.
 - **`vscode-agent-map`** — `<synthetic>` turns after a restart no longer reset the model and token count.
+- **`hooks/rl-checkpoint.js`** — `list` showed checkpoints of every project; it now shows the current project's only. `show` and `consume` reject ids that are not lowercase hex.
+- **Project match** — `rl-checkpoint.js`, `rl-session-start.js` and `rl-schedule-resume.js` compare project folders case-insensitively on Windows (`C:\Repo` and `c:/repo` are the same project).
+- **`hooks/rl-stop-failure.js`** — the handoff is built from the session's own transcript (`transcript_path`), with the exact project folder as fallback; before, a project with the same last two folder names could win. The balloon no longer holds the hook for up to 9 seconds.
+- **`hooks/rl-gate.js`** — control characters are stripped from the whole block text, not only its last line. The helper whitelist only passes a command that is exactly one `rl-checkpoint` / `rl-schedule-resume` / `rl-claims` / `rl-memory-bank` / `rl-budget` call; before, any command containing `rl-<name>.js` passed. An agent with `model: inherit` or no `model:` line is checked against the session's own model for the Sonnet and Fable caps. A usage cache without a timestamp counts as stale (also in `rl-budget.js`).
+- **`hooks/rl-claims.js`** — waiting for the store lock sleeps instead of spinning a CPU core, and a stale lock is taken over by rename so a freshly taken lock is not deleted.
+- **`hooks/rl-release.js`** — reads the first line and the last 64 KB of the subagent transcript instead of the whole file.
+- **`hooks/rl-schedule-resume.js`** — the cron minute is never earlier than the requested time: `:30` moves to `:32` (was `:28`) and seconds round up.
+- **`vscode-extension`** (1.3.1) — the User-Agent follows the package version.
+- **`docs/settings-example.json`** — hook commands use an absolute `<HOME>` path; `%USERPROFILE%` is not expanded by the shells Claude Code uses.
+- **Docs** — `agent-control.js`, `rl-claims.js` and `rl-session-name.js` are documented in `hooks/README.md`; `budget-orchestrator.md` names the `architect` model correctly (Fable).
 
 ## [1.4.0] — 2026-11-10
 

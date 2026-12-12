@@ -15,9 +15,12 @@ let lastSuccessData = null;     // cached last good response
 let lastSuccessTs   = 0;        // ms epoch of last good response
 let backoffUntil    = 0;        // ms epoch — skip polls until this time
 
-const DEFAULT_CREDS = path.join(os.homedir(), '.claude', '.credentials.json');
+// Same rule as hooks/fleet-paths.js, so the cache lands where the hooks read it. A CLAUDE_CONFIG_DIR
+// user must start VS Code with that variable set.
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const DEFAULT_CREDS = path.join(CLAUDE_DIR, '.credentials.json');
 const DEFAULT_BACKOFF_MS = 10 * 60 * 1000; // 10 min default backoff on 429
-const CACHE_FILE = path.join(os.homedir(), '.claude', '.rl_cache.json');
+const CACHE_FILE = path.join(CLAUDE_DIR, '.rl_cache.json');
 const CACHE_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour — older cache discarded
 const FIRST_POLL_DELAY_MS = 5_000; // brief stagger after activation to avoid burst polls
 
@@ -88,7 +91,7 @@ function fetchUsage(token) {
         'Authorization': `Bearer ${token}`,
         'anthropic-beta': 'oauth-2025-04-20',
         'Accept': 'application/json',
-        'User-Agent': 'claude-rl-monitor-vscode/1.2'
+        'User-Agent': `claude-rl-monitor-vscode/${require('./package.json').version}`
       }
     }, (res) => {
       let body = '';

@@ -25,11 +25,11 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
-const os   = require('os');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { paths, samePath, validId } = require('./fleet-paths.js');
 
-const SESS_DIR = path.join(os.homedir(), '.claude', 'rl-sessions');
+const SESS_DIR = paths.checkpoints;
 
 function ensureDir() {
   try { fs.mkdirSync(SESS_DIR, { recursive: true }); } catch {}
@@ -82,7 +82,7 @@ function cmdList() {
   const items = listFiles()
     .map(readJson)
     .filter(Boolean)
-    .filter(r => !r.payload?.project_dir || r.project_dir === process.cwd())
+    .filter(r => samePath(r.project_dir, process.cwd()))
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
     .map(r => ({
       id:               r.id,
@@ -98,6 +98,7 @@ function cmdList() {
 
 function cmdShow(id) {
   if (!id) { process.stderr.write('show needs <id>\n'); process.exit(1); }
+  if (!validId(id)) { process.stderr.write(`bad checkpoint id: ${id}\n`); process.exit(1); }
   const file = path.join(SESS_DIR, `${id}.json`);
   if (!fs.existsSync(file)) { process.stderr.write(`No such checkpoint: ${id}\n`); process.exit(1); }
   process.stdout.write(fs.readFileSync(file, 'utf8'));
@@ -105,6 +106,7 @@ function cmdShow(id) {
 
 function cmdConsume(id) {
   if (!id) { process.stderr.write('consume needs <id>\n'); process.exit(1); }
+  if (!validId(id)) { process.stderr.write(`bad checkpoint id: ${id}\n`); process.exit(1); }
   const file = path.join(SESS_DIR, `${id}.json`);
   if (!fs.existsSync(file)) { process.stderr.write(`No such checkpoint: ${id}\n`); process.exit(1); }
   fs.unlinkSync(file);
