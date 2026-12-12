@@ -254,7 +254,7 @@ function tree(s, a, byParent) {
       <span class="name" title="${esc(a.desc)}">${esc(a.desc)}<span class="type">${esc(a.type)}</span></span>
       <span class="nums"><span class="lead">${chips ? `<span class="chips">${chips}</span>` : ''}</span>
         <span title="${esc(a.model || 'model not known yet')}">${esc(model(a.model) || '—')}</span><span>${dur(a.ms)}</span>${meter(a.tokens, a.ctxWindow)}</span>
-    </div>${(kids.length || own.length) && !shut ? `<div class="kids">${own.map(taskRow).join('')}${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
+    </div>${(kids.length || own.length) && !shut ? `<div class="kids">${own.map(t => taskRow(s, t)).join('')}${kids.map(k => tree(s, k, byParent)).join('')}</div>` : ''}`;
 }
 
 function renderPulse() {
@@ -270,8 +270,9 @@ function renderPulse() {
     + `<span class="stat meta">${all.length} agents · 24h</span>`;
 }
 
-// background Bash/Monitor task: read-only row, no selection or controls
-const taskRow = t => `<div class="row"><span class="caret"></span>${pill(['s-run', 'task', true])}
+// background Bash/Monitor task: selectable row, no controls
+const taskKey = (s, t) => `${s.id}:task-${t.id}`;
+const taskRow = (s, t) => `<div class="row ${state.sel === taskKey(s, t) ? 'sel' : ''}" data-key="${esc(taskKey(s, t))}"><span class="caret"></span>${pill(['s-run', 'task', true])}
     <span class="name" title="${esc(t.label.arg || t.id)}">${esc(t.label.arg || t.id)}<span class="type">task</span></span>
     <span class="nums"><span class="lead"></span><span>${esc(t.label.name)}</span><span>${dur(data.now - t.start)}</span><span></span></span></div>`;
 
@@ -305,7 +306,7 @@ function renderMaps() {
           <span>${s.agents.length} agent${s.agents.length === 1 ? '' : 's'}${run ? ` · ${run} live` : ''}</span></span>
           <span>${esc(model(s.model))}</span><span></span>${meter(s.tokens, s.ctxWindow)}</span>
       </div>
-      ${loose(s, ids).length || (top.length && !shut) ? `<div class="body">${loose(s, ids).map(taskRow).join('')}${top.length && !shut ? top.map(a => tree(s, a, byParent)).join('') : ''}</div>` : ''}</div>`;
+      ${loose(s, ids).length || (top.length && !shut) ? `<div class="body">${loose(s, ids).map(t => taskRow(s, t)).join('')}${top.length && !shut ? top.map(a => tree(s, a, byParent)).join('') : ''}</div>` : ''}</div>`;
   }).join('');
 }
 
@@ -313,7 +314,7 @@ const statTile = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
 
 function renderDetails() {
   const el = $('details');
-  if (!state.sel) { el.innerHTML = '<div class="placeholder">Select a session or agent to see what it is doing.</div>'; return; }
+  if (!state.sel) { el.innerHTML = '<div class="placeholder">Select a session, agent or task to see what it is doing.</div>'; return; }
   const [sid, aid] = state.sel.split(':');
   const s = data.sessions.find(x => x.id === sid);
   if (!s) { el.innerHTML = '<div class="placeholder">That session is older than 24 hours.</div>'; return; }
@@ -323,6 +324,17 @@ function renderDetails() {
         ${statTile('Agents', `${s.agents.length} · ${s.agents.filter(a => a.running).length} running`)}${statTile('Project', esc(s.project))}</dl>
       <div class="acts"><button class="btn primary" data-open="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Open session</button></div>
       <div class="sec"><div class="ids"><span>session ${esc(s.id)}</span>${s.cwd ? `<span>${esc(s.cwd)}</span>` : ''}</div></div>`;
+    return;
+  }
+  if (aid.startsWith('task-')) {
+    const t = s.tasks.find(x => 'task-' + x.id === aid);
+    if (!t) { el.innerHTML = '<div class="placeholder">That task has ended.</div>'; return; }
+    const o = s.agents.find(x => x.id === t.owner);
+    el.innerHTML = `<div class="dhead"><div class="sub">${pill(['s-run', 'task', true])}<span class="type" style="margin:0">${esc(t.label.name)}</span></div><h3>${esc(t.label.arg || t.id)}</h3></div>
+      <dl class="stats">${statTile('Running time', dur(data.now - t.start))}${statTile('Started by', esc(o ? o.desc : s.title))}</dl>
+      <div class="acts"><button class="btn" data-open="${esc(s.id)}" data-cwd="${esc(s.cwd)}">Open session</button></div>
+      <div class="sec"><div class="pre">${t.lines.length ? esc(t.lines.join('\n')) : 'No output yet.'}</div></div>
+      <div class="sec"><div class="ids"><span>task ${esc(t.id)}</span>${t.out ? `<span>${esc(t.out)}</span>` : ''}</div></div>`;
     return;
   }
   const a = s.agents.find(x => x.id === aid);

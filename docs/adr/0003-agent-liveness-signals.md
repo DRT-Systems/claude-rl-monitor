@@ -56,7 +56,8 @@ mean the agent finished. Agents started by an orchestrator get no completion not
 
 ### Negative
 - A single tool call longer than 10 min shows as stopped (`STALE_MS`, adjustable)
-- Orphaned depth-2 agents show "stopped", never "completed"
+- An orphaned agent (no completion notice) shows "completed" only through its `.meta.json` `finished` flag or a final reply; without either it shows "stopped"
+- Task notifications count only from real notification lines (queued message, plain-string user turn), not from quoted text
 
 ### Risks
 - Pid reuse after a crash could mark a dead session alive → low; the file also holds `procStart`, which

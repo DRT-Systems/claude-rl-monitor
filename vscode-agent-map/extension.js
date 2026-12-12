@@ -27,41 +27,66 @@ const SETTLE_MS = 15 * 1000; // a text-only last reply must sit this long before
 // ponytail: no transcript write for 10 min → treat as stopped (orphaned children get no completion notice); raise if you run >10 min single tool calls
 const STALE_MS = 10 * 60 * 1000;
 
-// One full read per transcript change → { notes: Map(taskId → <task-notification> status),
-// tasks: background Bash/Monitor launches, stopped: ids passed to TaskStop }
+// Transcript → { notes: Map(taskId → <task-notification> status), tasks: background Bash/Monitor
+// launches, stopped: ids passed to TaskStop }. Incremental: transcripts only grow, so each call reads
+// just the bytes appended since the last one (a shrunk file starts over).
+const scans = new Map(); // file → { pos, rest, labels, value }
 function scan(file, st) {
-  return cached(file + '#scan', st, () => {
-    const out = { notes: new Map(), tasks: [], stopped: new Set() };
-    let txt = '';
-    try { txt = fs.readFileSync(file, 'utf8'); } catch { return out; }
+  let s = scans.get(file);
+  if (!s || st.size < s.pos) scans.set(file, s = { pos: 0, rest: '', labels: new Map(), value: { notes: new Map(), tasks: [], stopped: new Set() } });
+  if (st.size > s.pos) {
+    let chunk = '';
+    try {
+      const fd = fs.openSync(file, 'r'), buf = Buffer.alloc(st.size - s.pos);
+      try { fs.readSync(fd, buf, 0, buf.length, s.pos); } finally { fs.closeSync(fd); }
+      chunk = buf.toString('utf8'); s.pos = st.size;
+    } catch { return s.value; }
+    const lines = (s.rest + chunk).split('\n');
+    s.rest = lines.pop(); // incomplete last line waits for the next call
+    for (const l of lines) scanLine(l, s.labels, s.value);
+  }
+  return s.value;
+}
+
+// Only real notifications count: the queued message (main transcript) or a plain-string user turn
+// (subagent transcript). The same tags quoted in a tool result or reply are ignored.
+function notificationText(o) {
+  if (o.type === 'queue-operation' && o.operation === 'enqueue') return o.content;
+  if (o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command') return o.attachment.prompt;
+  if (o.type === 'user' && o.message && typeof o.message.content === 'string') return o.message.content;
+  return null;
+}
+
+function scanLine(l, labels, out) {
+  if (l.includes('<task-notification>')) {
+    let text = null; try { text = notificationText(JSON.parse(l)); } catch {}
     // one notification can name several tasks (e.g. agents orphaned by a restart); event-only ones carry no <status>
-    for (const m of txt.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    for (const m of String(text || '').matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
       const st = (m[1].match(/<status>([^<]+)<\/status>/) || [])[1];
       if (st) for (const id of m[1].matchAll(/<task-id>([^<]+)<\/task-id>/g)) out.notes.set(id[1], st);
     }
-    for (const m of txt.matchAll(/"task_id":"([^"]+)"/g)) out.stopped.add(m[1]);
-    const labels = new Map(); // tool_use id → label, only for tools that can start a task
-    for (const l of txt.split('\n')) {
-      if (l.includes('"type":"tool_use"') && /"name":"(Bash|PowerShell|Monitor)"/.test(l)) {
-        try { for (const c of JSON.parse(l).message.content) if (c.type === 'tool_use') labels.set(c.id, toolLabel(c)); } catch {}
+  }
+  if (l.includes('"type":"tool_use"') && /"name":"(Bash|PowerShell|Monitor|TaskStop)"/.test(l)) {
+    try {
+      for (const c of JSON.parse(l).message.content) if (c.type === 'tool_use') {
+        if (c.name === 'TaskStop') { if (c.input && c.input.task_id) out.stopped.add(c.input.task_id); }
+        else labels.set(c.id, toolLabel(c));
       }
-      if (!l.includes('"backgroundTaskId"') && !l.includes('"taskId"') && !LAUNCH_HINT.test(l)) continue;
-      try {
-        const o = JSON.parse(l), r = o.toolUseResult || {};
-        const res = (Array.isArray(o.message && o.message.content) ? o.message.content : []).find(c => c.type === 'tool_result') || {};
-        const text = typeof res.content === 'string' ? res.content
-          : Array.isArray(res.content) ? ((res.content.find(c => c.type === 'text') || {}).text || '') : '';
-        // subagent transcripts carry no toolUseResult: there the id is only in the result text
-        const id = r.backgroundTaskId || r.taskId || (text.match(LAUNCH_TEXT) || [])[1];
-        if (typeof id !== 'string') continue;
-        const at = Date.parse(o.timestamp) || 0;
-        const use = res.tool_use_id;
-        const out = r.backgroundOutputPath || (text.match(/Output is being written to: (\S+?\.output)/) || [])[1] || null;
-        out.tasks.push({ id, start: at, until: r.timeoutMs ? at + r.timeoutMs : Infinity, out, label: labels.get(use) || { name: 'Task', arg: id } });
-      } catch {}
-    }
-    return out;
-  });
+    } catch {}
+  }
+  if (!l.includes('"backgroundTaskId"') && !l.includes('"taskId"') && !LAUNCH_HINT.test(l)) return;
+  try {
+    const o = JSON.parse(l), r = o.toolUseResult || {};
+    const res = (Array.isArray(o.message && o.message.content) ? o.message.content : []).find(c => c.type === 'tool_result') || {};
+    const text = typeof res.content === 'string' ? res.content
+      : Array.isArray(res.content) ? ((res.content.find(c => c.type === 'text') || {}).text || '') : '';
+    // subagent transcripts carry no toolUseResult: there the id is only in the result text
+    const id = r.backgroundTaskId || r.taskId || (text.match(LAUNCH_TEXT) || [])[1];
+    if (typeof id !== 'string') return;
+    const at = Date.parse(o.timestamp) || 0;
+    const outFile = r.backgroundOutputPath || (text.match(/Output is being written to: (\S+?\.output)/) || [])[1] || null;
+    out.tasks.push({ id, start: at, until: r.timeoutMs ? at + r.timeoutMs : Infinity, out: outFile, label: labels.get(res.tool_use_id) || { name: 'Task', arg: id } });
+  } catch {}
 }
 
 const LAUNCH_TEXT = /^(?:Command running in background with ID: |Command was moved to the background \(ID: |Monitor started \(task )([a-z0-9]+)/;
@@ -72,22 +97,27 @@ const LAUNCH_HINT = /in background with ID: |to the background \(ID: |Monitor st
 // A task's output file ends with "[exited with code N]" or "[killed]" once it is over. That is the only signal
 // for a task killed with its agent (no notification then). dir: the session's task folder, for launches
 // whose result names no output path (Monitor).
-function ended(file) {
+function tail(file, max) {
   try {
-    const fd = fs.openSync(file, 'r'), size = fs.fstatSync(fd).size, n = Math.min(size, 80), buf = Buffer.alloc(n);
+    const fd = fs.openSync(file, 'r'), size = fs.fstatSync(fd).size, n = Math.min(size, max), buf = Buffer.alloc(n);
     try { fs.readSync(fd, buf, 0, n, size - n); } finally { fs.closeSync(fd); }
-    return /\[(killed|exited with code -?\d+)\]\s*$/.test(buf.toString('utf8'));
-  } catch { return false; }
+    return buf.toString('utf8');
+  } catch { return null; }
 }
+const ended = text => /\[(killed|exited with code -?\d+)\]\s*$/.test(text || '');
 
 // owner = id of the agent whose transcript launched it, null for the session itself
 function openTasks(tasks, owner, notes, stopped, since, now, dir) {
   const open = new Map();
   for (const t of tasks) {
+    if (t.start < since || now >= t.until || notes.has(t.id) || stopped.has(t.id)) continue;
     const out = t.out || (dir && path.join(dir, `${t.id}.output`));
-    if (t.start >= since && now < t.until && !notes.has(t.id) && !stopped.has(t.id) && !(out && ended(out))) open.set(t.id, t);
+    const text = out ? tail(out, 2048) : null;
+    if (ended(text)) continue;
+    // last output lines for the detail pane (first line may be cut by the 2 KB window)
+    open.set(t.id, { id: t.id, start: t.start, label: t.label, owner, out, lines: text ? text.trimEnd().split(/\r?\n/).slice(-15) : [] });
   }
-  return [...open.values()].map(({ id, start, label }) => ({ id, start, label, owner }));
+  return [...open.values()];
 }
 
 // Context window, Claude Code's own rule (its changelog): every 5.x model and any unknown claude-* id
@@ -446,16 +476,25 @@ function activate(context) {
 module.exports = { activate, deactivate() {}, collect, agentDetail, transcriptMarkdown };
 
 if (require.main === module) {
-  // self-check: one notification naming two tasks marks both; an event-only one marks none
+  // self-check: one notification naming two tasks marks both; an event-only one marks none;
+  // a quoted notification (tool result) marks none; launches parse; appended lines are read incrementally
+  const assert = require('assert');
   const tmp = path.join(os.tmpdir(), `agent-map-selfcheck-${process.pid}.jsonl`);
-  fs.writeFileSync(tmp, '<task-notification><task-id>a1</task-id><task-id>b2</task-id><status>stopped</status></task-notification>\n'
-    + '<task-notification><task-id>c3</task-id><event>tick</event></task-notification>\n');
-  const n = scan(tmp, fs.statSync(tmp)).notes; fs.unlinkSync(tmp);
-  require('assert').deepStrictEqual([...n], [['a1', 'stopped'], ['b2', 'stopped']]);
+  const j = o => JSON.stringify(o) + '\n';
+  fs.writeFileSync(tmp, j({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification><task-id>a1</task-id><task-id>b2</task-id><status>stopped</status></task-notification>' })
+    + j({ type: 'user', message: { content: '<task-notification><task-id>c3</task-id><event>tick</event></task-notification>' } })
+    + j({ type: 'user', message: { content: [{ type: 'tool_result', content: '<task-notification><task-id>q9</task-id><status>completed</status></task-notification>' }] } })
+    + j({ type: 'user', timestamp: '2026-01-01T00:00:00Z', toolUseResult: { backgroundTaskId: 't1' }, message: { content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'x' }] } }));
+  let v = scan(tmp, fs.statSync(tmp));
+  assert.deepStrictEqual([...v.notes], [['a1', 'stopped'], ['b2', 'stopped']]);
+  assert.deepStrictEqual(v.tasks.map(t => t.id), ['t1']);
+  fs.appendFileSync(tmp, j({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'TaskStop', input: { task_id: 't1' } }] } }));
+  v = scan(tmp, fs.statSync(tmp)); fs.unlinkSync(tmp);
+  assert.ok(v.stopped.has('t1') && v.tasks.length === 1);
   // self-check: a task output with an end marker counts as over, a live one does not
-  fs.writeFileSync(tmp, 'tick 1\n\n[killed]\n'); const killed = ended(tmp);
-  fs.writeFileSync(tmp, 'tick 1\ntick 2\n'); const live = ended(tmp); fs.unlinkSync(tmp);
-  require('assert').ok(killed && !live);
+  fs.writeFileSync(tmp, 'tick 1\n\n[killed]\n'); const killed = ended(tail(tmp, 80));
+  fs.writeFileSync(tmp, 'tick 1\ntick 2\n'); const live = ended(tail(tmp, 80)); fs.unlinkSync(tmp);
+  assert.ok(killed && !live);
   const d = collect();
   for (const s of d.sessions) console.log(`${s.running ? '●' : '○'} ${s.title} [${s.project}] ${s.tokens ?? '-'} tok, ${s.agents.length} agents`);
   console.log(`claims unlinked: ${d.unlinked.length}, messages: ${d.messages.length}`);
